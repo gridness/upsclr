@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import sys
+import types
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,6 +152,45 @@ class ClampedSR(nn.Module):
         return torch.clamp(self.inner(x), 0.0, 1.0)
 
 
+def _plk_split_cat_forward(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    # Avoid in-place `x[:, :idx] = conv(x[:, :idx])` which lowers to Core ML MIL `slice_update`.
+    # On Apple Silicon Metal GPU (cpuAndGPU), MPSGraph `slice_update` silently outputs all zeros at 512x512.
+    # Mathematically identical to PLKConv2d's own training-mode path.
+    x1, x2 = torch.split(x, [self.idx, x.size(1) - self.idx], dim=1)
+    return torch.cat([self.conv(x1), x2], dim=1)
+
+
+def patch_coreml_unsafe_ops(module: nn.Module) -> int:
+    patched = 0
+    for sub in module.modules():
+        if type(sub).__name__ == "PLKConv2d" and hasattr(sub, "idx") and hasattr(sub, "conv"):
+            sub.forward = types.MethodType(_plk_split_cat_forward, sub)
+            patched += 1
+    return patched
+
+
+def make_test_tile(size: int) -> np.ndarray:
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / float(max(size - 1, 1))
+    return np.stack(
+        [
+            np.clip(xx * 0.8 + 0.2 * ((xx - 0.5) ** 2 + (yy - 0.5) ** 2 < 0.08), 0.0, 1.0),
+            np.clip(yy * 0.8 + 0.3 * ((xx > 0.3) & (xx < 0.7) & (yy > 0.2) & (yy < 0.4)), 0.0, 1.0),
+            np.clip(0.5 * (1.0 - xx) + 0.1 * np.sin(xx * 20.0), 0.0, 1.0),
+        ],
+        axis=0,
+    )[None, ...].astype(np.float32)
+
+
+def compute_unit_from_pref(pref: str | None) -> ct.ComputeUnit:
+    if pref == "cpuAndGPU":
+        return ct.ComputeUnit.CPU_AND_GPU
+    if pref == "cpuAndNeuralEngine":
+        return ct.ComputeUnit.CPU_AND_NE
+    if pref == "cpuOnly":
+        return ct.ComputeUnit.CPU_ONLY
+    return ct.ComputeUnit.ALL
+
+
 def download_file(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and dest.stat().st_size > 100_000:
@@ -208,17 +248,13 @@ def convert_one(spec: ModelSpec, cache_dir: Path, out_dir: Path, force: bool, sk
     if descriptor.scale != spec.scale:
         raise ValueError(f"{spec.id}: expected scale {spec.scale}, got {descriptor.scale}")
 
+    patched = patch_coreml_unsafe_ops(descriptor.model)
+    if patched:
+        print(f"  [patch] replaced {patched} in-place PLKConv2d ops with Core ML-safe split/cat")
+
     wrapper = ClampedSR(descriptor.model.eval().float()).eval()
     sample_size = spec.tile_sizes[0]
-    yy, xx = np.mgrid[0:sample_size, 0:sample_size].astype(np.float32) / float(max(sample_size - 1, 1))
-    sample_np = np.stack(
-        [
-            np.clip(xx * 0.8 + 0.2 * ((xx - 0.5) ** 2 + (yy - 0.5) ** 2 < 0.08), 0.0, 1.0),
-            np.clip(yy * 0.8 + 0.3 * ((xx > 0.3) & (xx < 0.7) & (yy > 0.2) & (yy < 0.4)), 0.0, 1.0),
-            np.clip(0.5 * (1.0 - xx) + 0.1 * np.sin(xx * 20.0), 0.0, 1.0),
-        ],
-        axis=0,
-    )[None, ...].astype(np.float32)
+    sample_np = make_test_tile(sample_size)
     example_input = torch.from_numpy(sample_np)
 
     with torch.no_grad():
@@ -257,16 +293,36 @@ def convert_one(spec: ModelSpec, cache_dir: Path, out_dir: Path, force: bool, sk
     out_dir.mkdir(parents=True, exist_ok=True)
     mlmodel.save(str(mlpackage_path))
 
-    # Numerical sanity check on macOS Core ML (skip on headless CI VMs lacking virtual Metal/ANE)
+    # Numerical sanity check across EVERY supported tile size using the model's preferred compute unit
+    # (skip on headless CI VMs lacking virtual Metal/ANE).
     if not skip_predict:
-        print(f"  [verify] running Core ML prediction on {sample_size}x{sample_size} tile...")
-        pred = mlmodel.predict({"input": example_input.numpy()})["output"]
-        ref_np = ref_out.numpy()
-        max_diff = float(np.max(np.abs(pred - ref_np)))
-        mean_diff = float(np.mean(np.abs(pred - ref_np)))
-        print(f"  [verify] shape={pred.shape} mean_abs_diff={mean_diff:.5f} max_abs_diff={max_diff:.5f}")
-        if mean_diff > 0.02:
-            raise RuntimeError(f"{spec.id}: excessive FP16 conversion drift (mean_abs_diff={mean_diff:.5f})")
+        cu = compute_unit_from_pref(spec.preferred_compute)
+        verify_model = ct.models.MLModel(str(mlpackage_path), compute_units=cu)
+        for tile_sz in spec.tile_sizes:
+            tile_np = sample_np if tile_sz == sample_size else make_test_tile(tile_sz)
+            print(f"  [verify] running Core ML ({cu.name}) on {tile_sz}x{tile_sz} tile...")
+            pred = verify_model.predict({"input": tile_np})["output"]
+            if not np.isfinite(pred).all():
+                raise RuntimeError(f"{spec.id}: non-finite values at tile={tile_sz} ({cu.name})")
+            pred_mean = float(pred.mean())
+            pred_std = float(pred.std())
+            if pred_mean < 0.1 or pred_std < 0.05:
+                raise RuntimeError(
+                    f"{spec.id}: degenerate/black output at tile={tile_sz} ({cu.name}): "
+                    f"mean={pred_mean:.4f}, std={pred_std:.4f}"
+                )
+            if tile_sz == sample_size:
+                ref_np = ref_out.numpy()
+                max_diff = float(np.max(np.abs(pred - ref_np)))
+                mean_diff = float(np.mean(np.abs(pred - ref_np)))
+                print(
+                    f"  [verify] tile={tile_sz} shape={pred.shape} mean={pred_mean:.4f} "
+                    f"mean_abs_diff={mean_diff:.5f} max_abs_diff={max_diff:.5f}"
+                )
+                if mean_diff > 0.02:
+                    raise RuntimeError(f"{spec.id}: excessive FP16 conversion drift (mean_abs_diff={mean_diff:.5f})")
+            else:
+                print(f"  [verify] tile={tile_sz} shape={pred.shape} mean={pred_mean:.4f} std={pred_std:.4f}")
     else:
         print("  [verify] skipped runtime prediction (--skip-predict / CI VM)")
 
