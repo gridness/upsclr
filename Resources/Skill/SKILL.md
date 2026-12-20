@@ -3,7 +3,7 @@ name: upsclr
 description: Upscale images and videos offline on macOS with Upsclr (Core ML + Apple VideoToolbox on Apple Silicon), including optical-flow frame generation. Use when asked to upscale, enlarge, sharpen, clean compression artifacts, or boost frame rate (2x, 4x, 60/120 fps) for photos, illustrations, anime, videos, or folders, or to inspect and change Upsclr defaults.
 compatibility: macOS 15+ on Apple Silicon with the upsclr CLI installed.
 metadata:
-  version: "1.0.0" # x-release-please-version
+  version: "1.1.0" # x-release-please-version
 ---
 
 # Upsclr

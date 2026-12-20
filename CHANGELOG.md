@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/gridness/upsclr/compare/v1.0.0...v1.1.0) (2026-12-20)
+
+
+### Features
+
+* **video:** add video upscaling and frame generation (Apple VT + Core ML) ([8fa1790](https://github.com/gridness/upsclr/commit/8fa1790519f65d544d0f022f02b4e5a0aca057a8))
+
+
+### Bug Fixes
+
+* **models:** fix photo-4x black output on 512px GPU tiles ([7d8ab2f](https://github.com/gridness/upsclr/commit/7d8ab2f0b780f8038e9701590230ac8852137c25))
+
 ## [1.0.0](https://github.com/gridness/upsclr/releases/tag/v1.0.0)
 
 ### Features
