@@ -1,0 +1,91 @@
+{
+  "version": "1.0.0",
+  "models": [
+    {
+      "id": "universal-2x",
+      "displayName": "NomosUni SPAN 2x",
+      "preset": "universal",
+      "scale": 2,
+      "architecture": "SPAN",
+      "tileSizes": [
+        256,
+        512
+      ],
+      "defaultTileSize": 512,
+      "license": "CC-BY-4.0",
+      "author": "Philip Hofmann (Phhofm)",
+      "sourceURL": "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl",
+      "description": "Fast 2x universal upscaler for photos, mixed graphics, and clean web images.",
+      "weightsSHA256": "a3d35e01b8b71b4b3041ad1686f8ebd7bc4e1f3a10378319c2ac61c78b67012a"
+    },
+    {
+      "id": "universal-4x",
+      "displayName": "NomosUni SPAN 4x",
+      "preset": "universal",
+      "scale": 4,
+      "architecture": "SPAN",
+      "tileSizes": [
+        256,
+        512
+      ],
+      "defaultTileSize": 512,
+      "license": "CC-BY-4.0",
+      "author": "Philip Hofmann (Phhofm)",
+      "sourceURL": "https://huggingface.co/Phips/4xNomosUni_span_multijpg",
+      "description": "Fast 4x universal upscaler for photos, web graphics, and general imagery.",
+      "weightsSHA256": "3bedff643a1ba51b12e0174ebca62649a930ae3e7b0868be9706d8659d4d32a2"
+    },
+    {
+      "id": "photo-4x",
+      "displayName": "NomosWebPhoto RealPLKSR 4x",
+      "preset": "photo",
+      "scale": 4,
+      "architecture": "RealPLKSR",
+      "tileSizes": [
+        256,
+        512
+      ],
+      "defaultTileSize": 512,
+      "preferredCompute": "cpuAndGPU",
+      "license": "CC-BY-4.0",
+      "author": "Philip Hofmann (Phhofm)",
+      "sourceURL": "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR",
+      "description": "High-fidelity 4x photo restoration upscaler preserving natural texture and depth of field.",
+      "weightsSHA256": "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2"
+    },
+    {
+      "id": "art-2x",
+      "displayName": "HFA2k LUDVAE SPAN 2x",
+      "preset": "art",
+      "scale": 2,
+      "architecture": "SPAN",
+      "tileSizes": [
+        256,
+        512
+      ],
+      "defaultTileSize": 512,
+      "license": "CC-BY-4.0",
+      "author": "Philip Hofmann (Phhofm)",
+      "sourceURL": "https://huggingface.co/Phips/2xHFA2k_LUDVAE_SPAN",
+      "description": "Crisp 2x upscaler for illustrations, digital art, anime, and clean linework.",
+      "weightsSHA256": "457bca87dd84de0726e8f7a2e04a976c73530c23be0f63ad859b4cff48e9c298"
+    },
+    {
+      "id": "art-4x",
+      "displayName": "Real-ESRGAN Anime 6B 4x",
+      "preset": "art",
+      "scale": 4,
+      "architecture": "RRDBNet-6B",
+      "tileSizes": [
+        256,
+        512
+      ],
+      "defaultTileSize": 512,
+      "license": "BSD-3-Clause",
+      "author": "Xintao Wang (Tencent ARC)",
+      "sourceURL": "https://github.com/xinntao/Real-ESRGAN",
+      "description": "Dedicated 4x upscaler for anime, illustrations, cel art, and sharp graphic edges.",
+      "weightsSHA256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da"
+    }
+  ]
+}

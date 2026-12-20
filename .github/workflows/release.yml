@@ -1,0 +1,347 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      version: ${{ steps.release.outputs.version }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  build-and-publish:
+    needs: release-please
+    if: >-
+      always() &&
+      (
+        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha256: ${{ steps.publish.outputs.sha256 }}
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="v${VERSION}"
+          else
+            VERSION="${{ needs.release-please.outputs.version }}"
+            TAG="${{ needs.release-please.outputs.tag_name }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && steps.meta.outputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify repo version matches release
+        run: |
+          EXPECTED="${{ steps.meta.outputs.version }}"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          PLIST_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)"
+          if [[ "${PLIST_VER}" != "${EXPECTED}" || "${PLIST_BUILD}" != "${EXPECTED}" ]]; then
+            echo "Resources/Info.plist (${PLIST_VER} / ${PLIST_BUILD}) does not match release (${EXPECTED})." >&2
+            exit 1
+          fi
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore Core ML models cache
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: Resources/Models/*.mlmodelc
+          key: upsclr-models-macos26-${{ hashFiles('scripts/convert_models.py') }}
+
+      - name: Convert and compile Core ML models
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: |
+          uv run --python 3.12 scripts/convert_models.py
+          swift build --product compile-model
+          BIN_DIR="$(swift build --show-bin-path)"
+          mkdir -p Resources/Models
+          for pkg in build/mlpackages/*.mlpackage; do
+            name="$(basename "$pkg" .mlpackage)"
+            "$BIN_DIR/compile-model" "$pkg" "Resources/Models/${name}.mlmodelc"
+          done
+
+      - name: Run Swift tests
+        run: swift test
+
+      - name: Build and verify Upsclr.app
+        run: |
+          bash scripts/bundle_app.sh
+          APP="dist/Upsclr.app"
+          CLI="${APP}/Contents/MacOS/upsclr"
+          EXPECTED="${{ steps.meta.outputs.version }}"
+
+          codesign --verify --deep --strict "${APP}"
+          test -d "${APP}/Contents/Frameworks/Sparkle.framework"
+          test -f "${APP}/Contents/Resources/AppIcon.icns"
+          test -f "${APP}/Contents/Resources/Skill/SKILL.md"
+          test -d "${APP}/Contents/Resources/Models/universal-2x.mlmodelc"
+
+          ACTUAL="$("${CLI}" --version)"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "CLI version (${ACTUAL}) does not match expected (${EXPECTED})." >&2
+            exit 1
+          fi
+
+          diff -u <("${CLI}" completions print zsh) "${APP}/Contents/Resources/completions/_upsclr"
+          diff -u <("${CLI}" completions print bash) "${APP}/Contents/Resources/completions/upsclr.bash"
+          diff -u <("${CLI}" completions print fish) "${APP}/Contents/Resources/completions/upsclr.fish"
+
+          SKILL_TMP="$(mktemp -d)"
+          trap 'rm -rf "${SKILL_TMP}"' EXIT
+          "${CLI}" skill install --dir "${SKILL_TMP}" >/dev/null
+          diff -u "${SKILL_TMP}/SKILL.md" Resources/Skill/SKILL.md
+          "${CLI}" skill uninstall --dir "${SKILL_TMP}" >/dev/null
+
+      - name: Package DMG
+        run: bash scripts/package_dmg.sh dist/Upsclr.app dist
+
+      - name: Sign DMG with Sparkle EdDSA and generate appcast.xml
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing SPARKLE_PRIVATE_KEY secret for Sparkle EdDSA signing."
+            exit 1
+          fi
+
+          DMG_NAME="Upsclr_${VERSION}_arm64.dmg"
+          DMG_PATH="dist/${DMG_NAME}"
+          SPARKLE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${SPARKLE_DIR}"' EXIT
+
+          curl -sL "https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz" \
+            -o "${SPARKLE_DIR}/sparkle.tar.xz"
+          tar -xf "${SPARKLE_DIR}/sparkle.tar.xz" -C "${SPARKLE_DIR}" bin/sign_update
+
+          SIGN_OUT="$(printf '%s' "${SPARKLE_PRIVATE_KEY}" | "${SPARKLE_DIR}/bin/sign_update" --ed-key-file - "${DMG_PATH}")"
+          ED_SIG="$(echo "${SIGN_OUT}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
+          LENGTH="$(echo "${SIGN_OUT}" | sed -n 's/.*length="\([0-9]*\)".*/\1/p')"
+
+          if [[ -z "${ED_SIG}" || -z "${LENGTH}" ]]; then
+            echo "Failed to parse Sparkle signature output: ${SIGN_OUT}" >&2
+            exit 1
+          fi
+
+          python3 scripts/generate_appcast.py \
+            --version "${VERSION}" \
+            --dmg-name "${DMG_NAME}" \
+            --ed-signature "${ED_SIG}" \
+            --length "${LENGTH}" \
+            --repo "${{ github.repository }}" \
+            --output dist/appcast.xml
+
+      - name: Publish GitHub Release assets
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          DMG_NAME="Upsclr_${VERSION}_arm64.dmg"
+          DMG="dist/${DMG_NAME}"
+          SHA="${DMG}.sha256"
+          APPCAST="dist/appcast.xml"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${DMG}" "${SHA}" "${APPCAST}" --clobber
+          else
+            gh release create "${TAG}" "${DMG}" "${SHA}" "${APPCAST}" \
+              --title "Upsclr ${TAG}" \
+              --generate-notes
+          fi
+
+          SHA256="$(awk '{print $1}' "${SHA}")"
+          if [[ ! "${SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid SHA256: ${SHA256}" >&2
+            exit 1
+          fi
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+  update-cask:
+    needs: build-and-publish
+    if: github.repository == 'gridness/upsclr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    concurrency:
+      group: update-homebrew-cask-upsclr
+      cancel-in-progress: false
+    steps:
+      - name: Check tap token
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "::error::Missing HOMEBREW_TAP_TOKEN secret (needs Contents: write on gridness/homebrew-oosama)."
+            exit 1
+          fi
+
+      - name: Check out tap
+        uses: actions/checkout@v4
+        with:
+          repository: gridness/homebrew-oosama
+          ref: main
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          fetch-depth: 0
+
+      - name: Create or update Casks/upsclr.rb
+        env:
+          VERSION: ${{ needs.build-and-publish.outputs.version }}
+          SHA256: ${{ needs.build-and-publish.outputs.sha256 }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          sha256 = os.environ["SHA256"]
+
+          version_pattern = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,2}"
+          if not re.fullmatch(version_pattern, version):
+              print(f"Skipping Homebrew cask update for non-stable version {version!r}.")
+              raise SystemExit(0)
+          if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+              raise SystemExit(f"Invalid SHA256: {sha256!r}")
+
+          def parse_version(raw: str):
+              parts = [int(p) for p in raw.split(".")]
+              return tuple((*parts, 0, 0)[:3])
+
+          cask_path = Path("Casks/upsclr.rb")
+          if not cask_path.exists():
+              cask_path.parent.mkdir(parents=True, exist_ok=True)
+              cask_path.write_text(
+                  f'''# frozen_string_literal: true
+
+          # SPDX-License-Identifier: MPL-2.0
+
+          cask "upsclr" do
+            version "{version}"
+            sha256 "{sha256}"
+
+            url "https://github.com/gridness/upsclr/releases/download/v#{{version}}/Upsclr_#{{version}}_arm64.dmg"
+            name "Upsclr"
+            desc "Offline Apple Silicon Core ML image upscaler"
+            homepage "https://github.com/gridness/upsclr"
+
+            livecheck do
+              url "https://github.com/gridness/upsclr/releases/latest/download/appcast.xml"
+              strategy :sparkle, &:short_version
+            end
+
+            auto_updates true
+            depends_on arch: :arm64
+            depends_on macos: ">= :sequoia"
+
+            app "Upsclr.app"
+            binary "#{{appdir}}/Upsclr.app/Contents/MacOS/upsclr"
+            bash_completion "#{{appdir}}/Upsclr.app/Contents/Resources/completions/upsclr.bash", target: "upsclr"
+            zsh_completion "#{{appdir}}/Upsclr.app/Contents/Resources/completions/_upsclr"
+            fish_completion "#{{appdir}}/Upsclr.app/Contents/Resources/completions/upsclr.fish"
+
+            uninstall quit: "com.gridness.upsclr"
+
+            zap trash: [
+              "~/.config/upsclr",
+              "~/Library/Application Support/Upsclr",
+              "~/Library/Caches/com.gridness.upsclr",
+              "~/Library/Preferences/com.gridness.upsclr.plist",
+            ]
+
+            caveats <<~EOS
+              Upsclr is ad-hoc signed and not notarized. Clear quarantine before first launch:
+                xattr -dr com.apple.quarantine /Applications/Upsclr.app
+
+              Install the agent skill with:
+                upsclr skill install
+            EOS
+          end
+          '''.replace("\n          ", "\n").lstrip(),
+                  encoding="utf-8",
+              )
+              print(f"Created Casks/upsclr.rb at {version}.")
+          else:
+              cask = cask_path.read_text(encoding="utf-8")
+              version_re = rf'^  version "({version_pattern})"$'
+              sha_re = r'^  sha256 "([0-9a-f]{64})"$'
+              vm = re.search(version_re, cask, re.MULTILINE)
+              sm = re.search(sha_re, cask, re.MULTILINE)
+              if vm is None or sm is None:
+                  raise SystemExit("Could not find version and sha256 in Casks/upsclr.rb.")
+
+              current_version = vm[1]
+              current_sha = sm[1]
+              if parse_version(version) < parse_version(current_version):
+                  print(f"Skipping Homebrew cask update: {version} is older than {current_version}.")
+                  raise SystemExit(0)
+              if version == current_version and sha256 == current_sha:
+                  print(f"Casks/upsclr.rb is already at {version} ({sha256}).")
+                  raise SystemExit(0)
+
+              updated = re.sub(version_re, f'  version "{version}"', cask, count=1, flags=re.MULTILINE)
+              updated = re.sub(sha_re, f'  sha256 "{sha256}"', updated, count=1, flags=re.MULTILINE)
+              cask_path.write_text(updated, encoding="utf-8")
+              print(f"Updated Casks/upsclr.rb from {current_version} to {version}.")
+          PY
+          ruby -c Casks/upsclr.rb
+
+      - name: Commit and push cask update
+        env:
+          VERSION: ${{ needs.build-and-publish.outputs.version }}
+        run: |
+          git add Casks/upsclr.rb
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "upsclr ${VERSION}"
+
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+          done
+
+          echo "::error::Could not push the Upsclr cask update to main."
+          exit 1

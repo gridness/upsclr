@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+build/
+.cache/
+models_cache/
+*.mlpackage/
+Resources/Models/*.mlmodelc/
+.venv/
+__pycache__/
+*.pyc
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/config.local.json
+

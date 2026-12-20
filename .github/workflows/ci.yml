@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore Core ML models cache
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: Resources/Models/*.mlmodelc
+          key: upsclr-models-macos26-${{ hashFiles('scripts/convert_models.py') }}
+
+      - name: Convert and compile Core ML models
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: |
+          uv run --python 3.12 scripts/convert_models.py
+          swift build --product compile-model
+          BIN_DIR="$(swift build --show-bin-path)"
+          mkdir -p Resources/Models
+          for pkg in build/mlpackages/*.mlpackage; do
+            name="$(basename "$pkg" .mlpackage)"
+            "$BIN_DIR/compile-model" "$pkg" "Resources/Models/${name}.mlmodelc"
+          done
+
+      - name: Run Swift tests
+        run: swift test
+
+      - name: Build and verify app bundle
+        run: |
+          bash scripts/bundle_app.sh
+          APP="dist/Upsclr.app"
+          CLI="${APP}/Contents/MacOS/upsclr"
+
+          codesign --verify --deep --strict "${APP}"
+          test -d "${APP}/Contents/Frameworks/Sparkle.framework"
+          test -f "${APP}/Contents/Resources/AppIcon.icns"
+          test -f "${APP}/Contents/Resources/Skill/SKILL.md"
+          test -d "${APP}/Contents/Resources/Models/universal-2x.mlmodelc"
+
+          "${CLI}" --version
+          "${CLI}" info --json >/dev/null
+          diff -u <("${CLI}" completions print zsh) "${APP}/Contents/Resources/completions/_upsclr"
+          diff -u <("${CLI}" completions print bash) "${APP}/Contents/Resources/completions/upsclr.bash"
+          diff -u <("${CLI}" completions print fish) "${APP}/Contents/Resources/completions/upsclr.fish"
+
+          SKILL_TMP="$(mktemp -d)"
+          trap 'rm -rf "${SKILL_TMP}"' EXIT
+          "${CLI}" skill install --dir "${SKILL_TMP}" >/dev/null
+          diff -u "${SKILL_TMP}/SKILL.md" Resources/Skill/SKILL.md
+          "${CLI}" skill uninstall --dir "${SKILL_TMP}" >/dev/null

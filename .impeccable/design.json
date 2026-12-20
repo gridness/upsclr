@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T08:54:00Z",
+  "title": "Design System: Upsclr",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "System Accent",
+        "canonical": "Color.accentColor",
+        "tonalRamp": ["#002652", "#003D82", "#0055B3", "#006CE6", "#007AFF", "#3B99FF", "#7AB8FF", "#CCE4FF"]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Under-Page Canvas (Dark)",
+        "canonical": "NSColor.underPageBackgroundColor",
+        "tonalRamp": ["#141414", "#1E1E1E", "#2C2C2E", "#3A3A3C", "#48484A", "#636366", "#8E8E93", "#C7C7CC"]
+      },
+      "canvas-light": {
+        "role": "neutral",
+        "displayName": "Under-Page Canvas (Light)",
+        "canonical": "NSColor.underPageBackgroundColor",
+        "tonalRamp": ["#3A3A3C", "#636366", "#8E8E93", "#AEAEB2", "#C7C7CC", "#D1D1D6", "#E5E5EA", "#F2F2F7"]
+      },
+      "surface-window-dark": {
+        "role": "neutral",
+        "displayName": "Window Ground (Dark)",
+        "canonical": "NSColor.windowBackgroundColor",
+        "tonalRamp": ["#181818", "#262626", "#323234", "#444446", "#5C5C5E", "#7C7C80", "#A6A6AA", "#D8D8DC"]
+      },
+      "surface-window-light": {
+        "role": "neutral",
+        "displayName": "Window Ground (Light)",
+        "canonical": "NSColor.windowBackgroundColor",
+        "tonalRamp": ["#3A3A3C", "#5E5E62", "#86868B", "#AEAEB2", "#D2D2D7", "#E8E8ED", "#F5F5F7", "#FFFFFF"]
+      },
+      "state-success": {
+        "role": "semantic",
+        "displayName": "Completion Green",
+        "canonical": "Color.green",
+        "tonalRamp": ["#0D3B1A", "#155D29", "#1E813A", "#28A74B", "#34C759", "#5ED67C", "#94E6A8", "#D4F7DC"]
+      },
+      "state-warning": {
+        "role": "semantic",
+        "displayName": "Warning Amber",
+        "canonical": "Color.orange",
+        "tonalRamp": ["#4A2B00", "#7A4800", "#AD6600", "#DB8300", "#FF9F0A", "#FFB84D", "#FFD28F", "#FFEDD1"]
+      },
+      "state-error": {
+        "role": "semantic",
+        "displayName": "Failure Red",
+        "canonical": "Color.red",
+        "tonalRamp": ["#4D0D0A", "#801712", "#B3221B", "#E02D24", "#FF3B30", "#FF6961", "#FFA09B", "#FFD8D6"]
+      }
+    },
+    "typographyMeta": {
+      "empty-title": {
+        "displayName": "Empty State Title",
+        "purpose": "Calm centered drop invitation in an empty document window."
+      },
+      "body-control": {
+        "displayName": "UI Body & Controls",
+        "purpose": "Toolbar buttons, grouped inspector rows, and settings forms."
+      },
+      "caption-metric": {
+        "displayName": "Tabular Metrics",
+        "purpose": "Pixel dimensions, zoom levels, and Core ML inference timing."
+      }
+    },
+    "shadows": [
+      {
+        "name": "artwork-ambient",
+        "value": "0 5px 16px rgba(0, 0, 0, 0.20)",
+        "purpose": "Soft ambient separation between canvas artwork and under-page ground."
+      },
+      {
+        "name": "split-handle",
+        "value": "0 2px 6px rgba(0, 0, 0, 0.32)",
+        "purpose": "Keeps the Liquid Glass split handle legible over bright and dark pixels."
+      }
+    ],
+    "motion": [
+      {
+        "name": "inspector-toggle",
+        "value": "ease-in-out 200ms",
+        "purpose": "Native inspector expand/collapse and toast dismissal."
+      },
+      {
+        "name": "zoom-snap",
+        "value": "ease-out 140ms",
+        "purpose": "Fit-to-window and 100% zoom transitions."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "min-window",
+        "value": "780px"
+      },
+      {
+        "name": "default-window",
+        "value": "1120px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Toolbar Primary Upscale Button",
+      "kind": "button",
+      "refersTo": "toolbar-upscale",
+      "description": "Accent-tinted Liquid Glass prominent toolbar action that starts offline upscaling (⌘↩).",
+      "html": "<button class=\"ds-btn-upscale\">Upscale</button>",
+      "css": ".ds-btn-upscale { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 500; color: #fff; background: #007AFF; border: none; border-radius: 9999px; padding: 6px 14px; cursor: pointer; transition: filter 0.15s; } .ds-btn-upscale:hover { filter: brightness(1.08); } .ds-btn-upscale:active { filter: brightness(0.92); } .ds-btn-upscale:focus-visible { outline: 2px solid #7AB8FF; outline-offset: 2px; }"
+    },
+    {
+      "name": "Liquid Glass HUD Capsule",
+      "kind": "nav",
+      "refersTo": "hud-capsule",
+      "description": "Floating capsule in GlassEffectContainer holding zoom controls and timing readouts.",
+      "html": "<div class=\"ds-hud-capsule\"><button class=\"ds-hud-btn\">−</button><span class=\"ds-hud-label\">Fit</span><button class=\"ds-hud-btn\">+</button></div>",
+      "css": ".ds-hud-capsule { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 9999px; background: rgba(44, 44, 46, 0.72); backdrop-filter: blur(20px); border: 0.5px solid rgba(255, 255, 255, 0.16); color: #fff; font-family: -apple-system, sans-serif; font-size: 11px; font-variant-numeric: tabular-nums; } .ds-hud-btn { background: transparent; border: none; color: inherit; padding: 2px 6px; border-radius: 9999px; cursor: pointer; } .ds-hud-btn:hover { background: rgba(255, 255, 255, 0.12); } .ds-hud-btn:focus-visible { outline: 2px solid #007AFF; }"
+    },
+    {
+      "name": "Split Compare Handle",
+      "kind": "custom",
+      "refersTo": "split-handle",
+      "description": "30pt interactive Liquid Glass circle centered on the before/after compare divider.",
+      "html": "<div class=\"ds-split-handle\" role=\"slider\" aria-label=\"Before and after split\" tabindex=\"0\">‹›</div>",
+      "css": ".ds-split-handle { width: 30px; height: 30px; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; background: rgba(44, 44, 46, 0.65); backdrop-filter: blur(18px); border: 1px solid rgba(255, 255, 255, 0.55); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32); color: #fff; font-size: 12px; font-weight: 600; cursor: ew-resize; } .ds-split-handle:hover { background: rgba(60, 60, 64, 0.78); } .ds-split-handle:focus-visible { outline: 2px solid #007AFF; outline-offset: 2px; }"
+    },
+    {
+      "name": "Grouped Inspector Row",
+      "kind": "card",
+      "refersTo": "batch-tray",
+      "description": "macOS grouped Form section row with label and tabular value readout.",
+      "html": "<div class=\"ds-inspector-row\"><span class=\"ds-inspector-key\">Target</span><span class=\"ds-inspector-val\">1280 × 1280</span></div>",
+      "css": ".ds-inspector-row { display: flex; justify-content: space-between; align-items: center; padding: 7px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); color: #fff; font-family: -apple-system, sans-serif; font-size: 12px; } .ds-inspector-val { font-variant-numeric: tabular-nums; font-weight: 500; }"
+    },
+    {
+      "name": "Batch Filmstrip Tray",
+      "kind": "nav",
+      "refersTo": "batch-tray",
+      "description": "Floating translucent tray shown above the bottom HUD when 2+ images are loaded.",
+      "html": "<div class=\"ds-batch-tray\"><div class=\"ds-thumb ds-thumb-active\">art.png</div><div class=\"ds-thumb\">photo.jpg</div></div>",
+      "css": ".ds-batch-tray { display: inline-flex; gap: 8px; padding: 8px 10px; border-radius: 14px; background: rgba(44, 44, 46, 0.72); backdrop-filter: blur(20px); border: 0.5px solid rgba(255, 255, 255, 0.14); font-family: -apple-system, sans-serif; font-size: 10px; color: #fff; } .ds-thumb { padding: 6px 10px; border-radius: 9px; border: 1.5px solid transparent; cursor: pointer; } .ds-thumb:hover { background: rgba(255, 255, 255, 0.08); } .ds-thumb-active { background: rgba(0, 122, 255, 0.18); border-color: #007AFF; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Darkroom Table",
+    "overview": "Upsclr follows Apple's own macOS imaging apps, Preview and Pixelmator Pro, using macOS 26/27 Liquid Glass surfaces and AppKit semantic colors so the user's photograph or artwork owns the window. Chrome stays native, restrained, and collapsible: primary actions sit in the unified toolbar, deeper parameters tuck into a native grouped .inspector, and pixel inspection controls float in compact Liquid Glass pills at the bottom edge of the canvas.\n\nEvery surface respects system Light and Dark appearance, native multi-window tabbing (NSWindow.allowsAutomaticWindowTabbing = true), and standard macOS trackpad and keyboard muscle memory. Custom card grids, dashed web drop boxes, decorative gradients, and non-native sidebars are rejected.",
+    "keyCharacteristics": [
+      "Edge-to-edge native under-page canvas supporting Light and Dark Mode seamlessly.",
+      "Unified macOS 26/27 Liquid Glass toolbar hosting Preset (Auto default), Scale (2×/4×), prominent Upscale, quick Copy and Save, and the trailing Inspector toggle.",
+      "Native SwiftUI .inspector(isPresented:) with .formStyle(.grouped) and .controlSize(.small).",
+      "Interactive split-screen compare loupe with Liquid Glass circular handle, pinch-to-zoom, two-finger scroll-pan, and Spacebar hold-to-peek original."
+    ],
+    "rules": [
+      {
+        "name": "The One-Accent Rule",
+        "body": "Accent color marks only the primary Upscale action and current selection; passive metadata and chrome stay neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Dimension Rule",
+        "body": "Every pixel dimension, zoom percentage, and timing value uses .monospacedDigit() and explicit ungrouped integer formatting so numbers never jitter or split with locale thousand separators.",
+        "section": "typography"
+      },
+      {
+        "name": "The Real-Glass Rule",
+        "body": "Binary Mach-O LC_BUILD_VERSION stamps the installed macOS 26+/27 SDK version (minos 15.0, sdk 27.3) so macOS enables genuine WindowServer Liquid Glass for toolbars, inspectors, and .glassEffect containers.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep primary actions (Preset, Scale, Upscale, Copy, Save, Inspector) reachable in one click from the unified macOS toolbar.",
+      "Do use @Observable and SwiftUI's native .inspector(isPresented:) and .formStyle(.grouped) for all macOS panels (avoiding Xcode-only @State macros so CLT Swift 6 builds remain green).",
+      "Do stamp the installed macOS SDK version on UpsclrApp in scripts/bundle_app.sh so macOS 26/27 Liquid Glass stays active while preserving minos 15.0.",
+      "Do display ungrouped tabular pixel dimensions (1280×1280) with .monospacedDigit()."
+    ],
+    "donts": [
+      "Don't put dashed web-upload boxes, custom card stacks, or fixed non-collapsible HStack sidebars into the workspace.",
+      "Don't apply .backgroundExtensionEffect() to a flat empty canvas background color.",
+      "Don't use .buttonStyle(.glassProminent) inside a macOS toolbar item where .buttonStyle(.borderedProminent) already receives native toolbar Liquid Glass accent styling.",
+      "Don't share one singleton document state across windows; each window/tab owns its own DocumentState."
+    ]
+  }
+}
