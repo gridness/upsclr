@@ -302,6 +302,8 @@ struct UpsclrCoreTests {
         try ImageIOHelper.save(cg, to: inputURL, format: .png, quality: 1.0, originalMetadata: [:], preserveMetadata: false)
 
         let engine = UpscaleEngine(registry: registry)
+        let isHeadlessCI = ProcessInfo.processInfo.environment["CI"] != nil
+        let testCompute: ComputePreference = isHeadlessCI ? .cpuOnly : .all
 
         // Test universal 2x (multi-tile: 300 > 256 when forcing tileSize 256!)
         let outUni2x = tmpDir.appendingPathComponent("out_uni2x.png")
@@ -309,7 +311,7 @@ struct UpsclrCoreTests {
             inputURL: inputURL,
             outputURL: outUni2x,
             overwrite: true,
-            options: UpscaleOptions(preset: .universal, scale: 2, tileSize: 256, tileOverlap: 24)
+            options: UpscaleOptions(preset: .universal, scale: 2, tileSize: 256, tileOverlap: 24, compute: testCompute)
         )
         #expect(s1.outputWidth == 600)
         #expect(s1.outputHeight == 400)
@@ -328,7 +330,7 @@ struct UpsclrCoreTests {
             inputURL: inputURL,
             outputURL: outPhoto2x,
             overwrite: true,
-            options: UpscaleOptions(preset: .photo, scale: 2)
+            options: UpscaleOptions(preset: .photo, scale: 2, compute: testCompute)
         )
         #expect(s2.outputWidth == 600)
         #expect(s2.outputHeight == 400)
@@ -340,7 +342,7 @@ struct UpsclrCoreTests {
             inputURL: inputURL,
             outputURL: outArt4x,
             overwrite: true,
-            options: UpscaleOptions(preset: .art, scale: 4)
+            options: UpscaleOptions(preset: .art, scale: 4, compute: testCompute)
         )
         #expect(s3.outputWidth == 1200)
         #expect(s3.outputHeight == 800)

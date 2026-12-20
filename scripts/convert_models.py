@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
 import urllib.request
@@ -172,7 +173,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def convert_one(spec: ModelSpec, cache_dir: Path, out_dir: Path, force: bool) -> dict:
+def convert_one(spec: ModelSpec, cache_dir: Path, out_dir: Path, force: bool, skip_predict: bool = False) -> dict:
     print(f"\n==> Converting {spec.id} ({spec.display_name})")
     weight_path = cache_dir / spec.filename
     download_file(spec.download_url, weight_path)
@@ -256,15 +257,18 @@ def convert_one(spec: ModelSpec, cache_dir: Path, out_dir: Path, force: bool) ->
     out_dir.mkdir(parents=True, exist_ok=True)
     mlmodel.save(str(mlpackage_path))
 
-    # Numerical sanity check on macOS Core ML
-    print(f"  [verify] running Core ML prediction on {sample_size}x{sample_size} tile...")
-    pred = mlmodel.predict({"input": example_input.numpy()})["output"]
-    ref_np = ref_out.numpy()
-    max_diff = float(np.max(np.abs(pred - ref_np)))
-    mean_diff = float(np.mean(np.abs(pred - ref_np)))
-    print(f"  [verify] shape={pred.shape} mean_abs_diff={mean_diff:.5f} max_abs_diff={max_diff:.5f}")
-    if mean_diff > 0.02:
-        raise RuntimeError(f"{spec.id}: excessive FP16 conversion drift (mean_abs_diff={mean_diff:.5f})")
+    # Numerical sanity check on macOS Core ML (skip on headless CI VMs lacking virtual Metal/ANE)
+    if not skip_predict:
+        print(f"  [verify] running Core ML prediction on {sample_size}x{sample_size} tile...")
+        pred = mlmodel.predict({"input": example_input.numpy()})["output"]
+        ref_np = ref_out.numpy()
+        max_diff = float(np.max(np.abs(pred - ref_np)))
+        mean_diff = float(np.mean(np.abs(pred - ref_np)))
+        print(f"  [verify] shape={pred.shape} mean_abs_diff={mean_diff:.5f} max_abs_diff={max_diff:.5f}")
+        if mean_diff > 0.02:
+            raise RuntimeError(f"{spec.id}: excessive FP16 conversion drift (mean_abs_diff={mean_diff:.5f})")
+    else:
+        print("  [verify] skipped runtime prediction (--skip-predict / CI VM)")
 
     pkg_size_mb = sum(p.stat().st_size for p in mlpackage_path.rglob("*") if p.is_file()) / 1_048_576
     print(f"  [done] {mlpackage_path.name} ({pkg_size_mb:.2f} MB)")
@@ -293,6 +297,12 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, default=Path("Resources/Models/manifest.json"))
     parser.add_argument("--only", nargs="*", help="Only convert specific model IDs")
     parser.add_argument("--force", action="store_true", help="Force reconversion even if output exists")
+    parser.add_argument(
+        "--skip-predict",
+        action="store_true",
+        default=os.environ.get("CI", "").lower() in {"1", "true"},
+        help="Skip Core ML runtime prediction verification (default on CI VMs without GPU/ANE)",
+    )
     args = parser.parse_args()
 
     selected = MODELS
@@ -306,7 +316,7 @@ def main() -> int:
 
     manifest_entries = []
     for spec in selected:
-        entry = convert_one(spec, args.cache_dir, args.out_dir, args.force)
+        entry = convert_one(spec, args.cache_dir, args.out_dir, args.force, skip_predict=args.skip_predict)
         manifest_entries.append(entry)
 
     if not args.only:
