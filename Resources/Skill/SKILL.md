@@ -3,7 +3,7 @@ name: upsclr
 description: Upscale images offline on macOS with Upsclr (Core ML on Apple Silicon). Use when asked to upscale, enlarge, sharpen, or clean compression artifacts from photos, illustrations, anime, or folders of images, or to inspect and change Upsclr defaults.
 compatibility: macOS 15+ on Apple Silicon with the upsclr CLI installed.
 metadata:
-  version: "1.0.0" # x-release-please-version
+  version: "1.1.0" # x-release-please-version
 ---
 
 # Upsclr

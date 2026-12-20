@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/gridness/upsclr/compare/v1.0.0...v1.1.0) (2026-12-20)
+
+
+### Features
+
+* initial Upsclr v1.0.0 macOS app, CLI, agent skill, and Sparkle release pipeline ([9fb478e](https://github.com/gridness/upsclr/commit/9fb478e55365734f32d6184acf5efeb5582b690f))
+
 ## [1.0.0](https://github.com/gridness/upsclr/releases/tag/v1.0.0)
 
 ### Features
