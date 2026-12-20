@@ -1,4 +1,4 @@
-# Upsclr v1.0.0 <!-- x-release-please-version -->
+# Upsclr v1.1.0 <!-- x-release-please-version -->
 
 Native macOS offline image upscaler for Apple Silicon. Runs Core ML models directly on the Neural Engine and Metal GPU with zero cloud calls.
 
