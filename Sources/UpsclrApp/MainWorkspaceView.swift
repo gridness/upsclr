@@ -17,9 +17,9 @@ struct MainWorkspaceView: View {
                     Button {
                         state.presentOpenPanel()
                     } label: {
-                        Label("Add Images", systemImage: "plus")
+                        Label("Add Media", systemImage: "plus")
                     }
-                    .help("Open images or folders (⌘O)")
+                    .help("Open images, videos, or folders (⌘O)")
 
                     if !state.items.isEmpty {
                         Button {
@@ -28,32 +28,55 @@ struct MainWorkspaceView: View {
                             Label("Clear", systemImage: "xmark.circle")
                         }
                         .disabled(state.isRunning)
-                        .help("Clear loaded images")
+                        .help("Clear loaded items")
                     }
                 }
 
-                if state.selectedItem != nil {
+                if let selected = state.selectedItem {
                     ToolbarItemGroup(placement: .principal) {
                         presetMenu
-                            .disabled(state.isRunning)
+                            .disabled(state.isRunning || (selected.isVideo && state.videoScale == 1))
 
-                        Picker("Scale", selection: $state.config.scale) {
-                            Text("2×").tag(2)
-                            Text("4×").tag(4)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
-                        .disabled(state.explicitModelID != nil || state.isRunning)
-                        .help("Output scale factor")
-                        .onChange(of: state.config.scale) { _, _ in
-                            state.persistConfig()
+                        if selected.isVideo {
+                            Picker("Scale", selection: $state.videoScale) {
+                                Text("1×").tag(1)
+                                Text("2×").tag(2)
+                                Text("4×").tag(4)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                            .disabled(state.explicitModelID != nil || state.isRunning)
+                            .help("Video resolution scale (1× for frame generation only)")
+                            .onChange(of: state.videoScale) { _, newScale in
+                                if newScale == 2 || newScale == 4 {
+                                    state.config.scale = newScale
+                                    state.persistConfig()
+                                }
+                            }
+
+                            fpsMenu
+                                .disabled(state.isRunning || !state.videoCapabilities.frameRateConversionSupported)
+                        } else {
+                            Picker("Scale", selection: $state.config.scale) {
+                                Text("2×").tag(2)
+                                Text("4×").tag(4)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                            .disabled(state.explicitModelID != nil || state.isRunning)
+                            .help("Output scale factor")
+                            .onChange(of: state.config.scale) { _, newScale in
+                                state.videoScale = newScale
+                                state.persistConfig()
+                            }
                         }
                     }
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if state.selectedItem != nil {
+                    if let selected = state.selectedItem {
                         if state.isRunning {
                             Button {
                                 state.cancelActiveTask()
@@ -61,7 +84,7 @@ struct MainWorkspaceView: View {
                                 Label("Stop", systemImage: "stop.fill")
                                     .labelStyle(.titleAndIcon)
                             }
-                            .help("Cancel upscaling (⌘.)")
+                            .help("Cancel processing (⌘.)")
                         } else {
                             Button {
                                 if state.items.count > 1 {
@@ -71,14 +94,14 @@ struct MainWorkspaceView: View {
                                 }
                             } label: {
                                 Label(
-                                    state.items.count > 1 ? "Upscale All" : "Upscale",
+                                    primaryActionTitle(for: selected),
                                     systemImage: "wand.and.stars"
                                 )
                                 .labelStyle(.titleAndIcon)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(state.availableModels.isEmpty)
-                            .help("Run offline Core ML upscaling (⌘↩)")
+                            .disabled(isPrimaryActionDisabled(for: selected))
+                            .help("Run upscaling and frame generation (⌘↩)")
                         }
                     }
 
@@ -89,7 +112,9 @@ struct MainWorkspaceView: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                         .help("Copy upscaled image (⇧⌘C)")
+                    }
 
+                    if state.selectedItem?.isCompleted == true {
                         Button {
                             if state.completedCount > 1 {
                                 state.exportAll()
@@ -102,7 +127,7 @@ struct MainWorkspaceView: View {
                                 systemImage: "square.and.arrow.down"
                             )
                         }
-                        .help(state.completedCount > 1 ? "Export all upscaled images (⇧⌘S)" : "Save upscaled image (⌘S)")
+                        .help(state.completedCount > 1 ? "Export all processed items (⇧⌘S)" : "Save processed output (⌘S)")
                     }
 
                     Button {
@@ -113,6 +138,57 @@ struct MainWorkspaceView: View {
                     .help("Show or hide Inspector (⌘I)")
                 }
             }
+    }
+
+    private func primaryActionTitle(for selected: UpscaleItem) -> String {
+        if state.items.count > 1 {
+            return "Process All"
+        }
+        if selected.isVideo && state.videoScale == 1 {
+            return "Generate FPS"
+        }
+        return "Upscale"
+    }
+
+    private func isPrimaryActionDisabled(for selected: UpscaleItem) -> Bool {
+        if selected.isVideo {
+            return !state.canRunSelectedVideo()
+        }
+        return state.availableModels.isEmpty
+    }
+
+    private var fpsMenu: some View {
+        Menu {
+            ForEach(FrameRateTarget.presets, id: \.self) { target in
+                Button {
+                    state.config.videoFPS = target
+                    state.persistConfig()
+                } label: {
+                    HStack {
+                        Text(target.displayName)
+                        if state.config.videoFPS == target {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "film.stack")
+                    .imageScale(.small)
+                Text(fpsToolbarLabel)
+                    .monospacedDigit()
+            }
+        }
+        .help("VideoToolbox optical-flow frame generation")
+    }
+
+    private var fpsToolbarLabel: String {
+        switch state.config.videoFPS {
+        case .source: return "FPS · Off"
+        case .multiplier(let f): return "\(Int(f.rounded()))× FPS"
+        case .fixed(let fps): return "\(Int(fps.rounded())) fps"
+        }
     }
 
     private var presetMenu: some View {
@@ -166,6 +242,14 @@ struct MainWorkspaceView: View {
             return m.displayName
         }
         if state.config.preset == .auto, let item = state.selectedItem {
+            if item.isVideo,
+               state.config.videoEngine != .coreml,
+               item.classification.recommendedPreset != .art,
+               state.videoCapabilities.appleSuperResolutionSupported,
+               item.width <= 1920, item.height <= 1080
+            {
+                return "Auto · Apple SR"
+            }
             return "Auto · \(item.classification.recommendedPreset.displayName)"
         }
         return state.config.preset.displayName

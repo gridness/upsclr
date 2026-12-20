@@ -7,6 +7,8 @@ extension OutputFormat: ExpressibleByArgument {}
 extension ComputePreference: ExpressibleByArgument {}
 extension ConfigKey: ExpressibleByArgument {}
 extension ShellKind: ExpressibleByArgument {}
+extension VideoEnginePreference: ExpressibleByArgument {}
+extension VideoCodec: ExpressibleByArgument {}
 
 enum SkillTargetOption: String, ExpressibleByArgument, CaseIterable {
     case agents
@@ -80,6 +82,9 @@ enum DynamicCompletions {
         case .suffix: candidates = ["_upscaled", "_2x", "_4x"]
         case .preserveMetadata: candidates = ["true", "false"]
         case .customModelsDir: candidates = []
+        case .videoEngine: candidates = VideoEnginePreference.allCases.map(\.rawValue)
+        case .videoCodec: candidates = VideoCodec.allCases.map(\.rawValue)
+        case .videoFPS: candidates = ["source", "2x", "4x", "60", "120"]
         }
         return candidates.filter { prefix.isEmpty || $0.hasPrefix(prefix) }
     }
@@ -89,9 +94,10 @@ enum DynamicCompletions {
 struct UpsclrCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: UpsclrInfo.cliName,
-        abstract: "Offline Apple Silicon Core ML image upscaler.",
+        abstract: "Offline Apple Silicon Core ML image and video upscaler with frame generation.",
         discussion: """
-        Upscale photos, illustrations, anime, and folders of images locally on your Mac.
+        Upscale photos, illustrations, anime, videos, and folders locally on your Mac,
+        with optional VideoToolbox frame generation (2x, 4x, 60/120 fps).
         Shares models and configuration (~/.config/upsclr/config.json) with Upsclr.app.
         """,
         version: UpsclrInfo.version,

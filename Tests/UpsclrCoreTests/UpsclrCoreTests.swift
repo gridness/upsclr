@@ -1,4 +1,7 @@
+import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import Testing
 @testable import UpsclrCore
@@ -80,6 +83,9 @@ struct UpsclrCoreTests {
         try cfg.set(value: "256", for: .tileSize)
         try cfg.set(value: "32", for: .tileOverlap)
         try cfg.set(value: "false", for: .preserveMetadata)
+        try cfg.set(value: "coreml", for: .videoEngine)
+        try cfg.set(value: "prores", for: .videoCodec)
+        try cfg.set(value: "60", for: .videoFPS)
         try store.save(cfg)
 
         let reloaded = store.load()
@@ -90,6 +96,9 @@ struct UpsclrCoreTests {
         #expect(reloaded.tileSize == 256)
         #expect(reloaded.tileOverlap == 32)
         #expect(reloaded.preserveMetadata == false)
+        #expect(reloaded.videoEngine == .coreml)
+        #expect(reloaded.videoCodec == .prores)
+        #expect(reloaded.videoFPS == .fixed(60))
 
         #expect(throws: UpsclrError.self) {
             try cfg.set(value: "8", for: .scale)
@@ -97,9 +106,50 @@ struct UpsclrCoreTests {
         #expect(throws: UpsclrError.self) {
             try cfg.set(value: "bogus", for: .preset)
         }
+        #expect(throws: UpsclrError.self) {
+            try cfg.set(value: "999", for: .videoFPS)
+        }
+
+        // Verify backward-compatible decoding of v1.0.0 config.json missing video keys
+        let legacyJSON = """
+        {
+          "compute": "all",
+          "format": "png",
+          "outputSuffix": "_up",
+          "preserveMetadata": true,
+          "preset": "art",
+          "quality": 0.9,
+          "scale": 4,
+          "tileOverlap": 24
+        }
+        """
+        try legacyJSON.write(to: store.fileURL, atomically: true, encoding: .utf8)
+        let fromLegacy = store.load()
+        #expect(fromLegacy.preset == .art)
+        #expect(fromLegacy.scale == 4)
+        #expect(fromLegacy.videoEngine == .auto)
+        #expect(fromLegacy.videoCodec == .hevc)
+        #expect(fromLegacy.videoFPS == .source)
 
         let reset = try store.reset()
         #expect(reset == .default)
+    }
+
+    @Test("FrameRateTarget parses multipliers, fixed rates, and source")
+    func frameRateTargetParsing() {
+        #expect(FrameRateTarget(parsing: "source") == .source)
+        #expect(FrameRateTarget(parsing: "off") == .source)
+        #expect(FrameRateTarget(parsing: "1x") == .source)
+        #expect(FrameRateTarget(parsing: "2x") == .multiplier(2))
+        #expect(FrameRateTarget(parsing: "4x") == .multiplier(4))
+        #expect(FrameRateTarget(parsing: "60") == .fixed(60))
+        #expect(FrameRateTarget(parsing: "120fps") == .fixed(120))
+        #expect(FrameRateTarget(parsing: "bogus") == nil)
+
+        #expect(abs(FrameRateTarget.multiplier(2).resolvedTargetFPS(sourceFPS: 24) - 48) < 0.01)
+        #expect(abs(FrameRateTarget.fixed(60).resolvedTargetFPS(sourceFPS: 24) - 60) < 0.01)
+        #expect(!FrameRateTarget.source.requiresInterpolation(sourceFPS: 30))
+        #expect(FrameRateTarget.multiplier(2).requiresInterpolation(sourceFPS: 30))
     }
 
     @Test("TargetSize computes exact dimensions preserving aspect ratio")
@@ -335,17 +385,33 @@ struct UpsclrCoreTests {
         #expect(reloaded.hasAlpha)
         #expect(reloaded.colorSpace.name == CGColorSpace.displayP3)
 
-        // Test photo 2x (supersampled from photo-4x + Lanczos downscale)
+        // Test photo 2x and 4x on 512px tile (regression test for RealPLKSR slice_update GPU black-image bug!)
         let outPhoto2x = tmpDir.appendingPathComponent("out_photo2x.png")
         let s2 = try await engine.upscaleFile(
             inputURL: inputURL,
             outputURL: outPhoto2x,
             overwrite: true,
-            options: UpscaleOptions(preset: .photo, scale: 2, compute: testCompute)
+            options: UpscaleOptions(preset: .photo, scale: 2, tileSize: 512, compute: testCompute)
         )
         #expect(s2.outputWidth == 600)
         #expect(s2.outputHeight == 400)
         #expect(s2.modelID == "photo-4x")
+        let photo2xStats = try meanAndStdRGB(of: outPhoto2x)
+        #expect(photo2xStats.mean > 0.25, "photo-4x 2x output must not be black (mean=\(photo2xStats.mean))")
+        #expect(photo2xStats.std > 0.10, "photo-4x 2x output must preserve contrast (std=\(photo2xStats.std))")
+
+        let outPhoto4x = tmpDir.appendingPathComponent("out_photo4x.png")
+        let s2b = try await engine.upscaleFile(
+            inputURL: inputURL,
+            outputURL: outPhoto4x,
+            overwrite: true,
+            options: UpscaleOptions(preset: .photo, scale: 4, tileSize: 512, compute: .cpuAndGPU)
+        )
+        #expect(s2b.outputWidth == 1200)
+        #expect(s2b.outputHeight == 800)
+        let photo4xStats = try meanAndStdRGB(of: outPhoto4x)
+        #expect(photo4xStats.mean > 0.25, "photo-4x 4x GPU 512px tile output must not be black (mean=\(photo4xStats.mean))")
+        #expect(photo4xStats.std > 0.10, "photo-4x 4x GPU 512px tile output must preserve contrast (std=\(photo4xStats.std))")
 
         // Test art 4x
         let outArt4x = tmpDir.appendingPathComponent("out_art4x.png")
@@ -358,5 +424,292 @@ struct UpsclrCoreTests {
         #expect(s3.outputWidth == 1200)
         #expect(s3.outputHeight == 800)
         #expect(s3.modelID == "art-4x")
+    }
+
+    @Test("End-to-end video upscaling (Apple SR + Core ML) and VideoToolbox frame generation")
+    func endToEndVideoUpscaleAndFrameGen() async throws {
+        // Virtualized macOS CI VMs lack Metal/ANE/VideoToolbox hardware encoders/ML processors.
+        if ProcessInfo.processInfo.environment["CI"] != nil {
+            _ = VideoCapabilities.status()
+            return
+        }
+
+        let registry = ModelRegistry()
+        guard !registry.listModels().isEmpty else { return }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("upsclr-vid-e2e-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let inputVideo = tmpDir.appendingPathComponent("clip.mp4")
+        try await synthesizeTestVideo(to: inputVideo, width: 320, height: 180, fps: 24, frameCount: 16, includeAudio: true)
+
+        let probe = try await VideoProbe.inspect(url: inputVideo)
+        #expect(probe.width == 320)
+        #expect(probe.height == 180)
+        #expect(probe.hasAudio)
+        #expect(probe.previewImage != nil)
+
+        let videoEngine = VideoUpscaleEngine(registry: registry)
+
+        // 1. Core ML 2x upscale + VideoToolbox 2x frame generation (24 -> 48 fps)
+        let outCoreML = tmpDir.appendingPathComponent("clip_coreml_2x_48fps.mp4")
+        let s1 = try await videoEngine.upscaleVideo(
+            inputURL: inputVideo,
+            outputURL: outCoreML,
+            overwrite: true,
+            options: VideoUpscaleOptions(
+                preset: .art,
+                scale: 2,
+                engine: .coreml,
+                frameRateTarget: .multiplier(2),
+                codec: .hevc,
+                quality: 0.9,
+                preserveAudio: true
+            )
+        )
+        #expect(s1.engineUsed == "coreml")
+        #expect(s1.outputWidth == 640)
+        #expect(s1.outputHeight == 360)
+        #expect(s1.frameGenUsed)
+        #expect(s1.outputFrames >= 26)
+        #expect(s1.audioPreserved)
+        #expect(s1.outputBytes > 5000)
+
+        let outProbe1 = try await VideoProbe.inspect(url: outCoreML)
+        #expect(outProbe1.width == 640)
+        #expect(outProbe1.height == 360)
+        #expect(outProbe1.hasAudio)
+        if let frameCG = outProbe1.previewImage {
+            let stats = try meanAndStdRGB(cgImage: frameCG)
+            #expect(stats.mean > 0.15, "Upscaled video frame must not be black")
+            #expect(stats.std > 0.08, "Upscaled video frame must preserve color contrast")
+        }
+
+        // 2. Frame generation only (scale 1x, 24 -> 60 fps)
+        let outFGOnly = tmpDir.appendingPathComponent("clip_60fps.mp4")
+        let s2 = try await videoEngine.upscaleVideo(
+            inputURL: inputVideo,
+            outputURL: outFGOnly,
+            overwrite: true,
+            options: VideoUpscaleOptions(
+                preset: .auto,
+                scale: 1,
+                engine: .auto,
+                frameRateTarget: .fixed(60),
+                codec: .hevc,
+                preserveAudio: true
+            )
+        )
+        #expect(s2.engineUsed == "passthrough")
+        #expect(s2.outputWidth == 320)
+        #expect(s2.outputHeight == 180)
+        #expect(s2.frameGenUsed)
+        #expect(s2.outputFrames >= 34)
+        #expect(s2.audioPreserved)
+
+        // 3. Apple Temporal SR 2x (4x native -> 2x Lanczos) + 2x frame gen when model is ready on macOS 26+
+        let caps = VideoCapabilities.status()
+        if caps.appleSuperResolutionSupported && caps.appleSuperResolutionModelState == .ready {
+            let outApple = tmpDir.appendingPathComponent("clip_apple_2x_48fps.mp4")
+            let s3 = try await videoEngine.upscaleVideo(
+                inputURL: inputVideo,
+                outputURL: outApple,
+                overwrite: true,
+                options: VideoUpscaleOptions(
+                    preset: .photo,
+                    scale: 2,
+                    engine: .apple,
+                    frameRateTarget: .multiplier(2),
+                    codec: .hevc,
+                    preserveAudio: true
+                )
+            )
+            #expect(s3.engineUsed == "apple-vt-sr")
+            #expect(s3.outputWidth == 640)
+            #expect(s3.outputHeight == 360)
+            #expect(s3.frameGenUsed)
+            #expect(s3.outputFrames >= 26)
+            #expect(s3.audioPreserved)
+
+            let outProbe3 = try await VideoProbe.inspect(url: outApple)
+            if let frameCG = outProbe3.previewImage {
+                let stats = try meanAndStdRGB(cgImage: frameCG)
+                #expect(stats.mean > 0.15, "Apple SR video frame must not be black")
+                #expect(stats.std > 0.08, "Apple SR video frame must preserve color contrast")
+            }
+        }
+
+        // 4. Single-frame video preview
+        let preview = try await videoEngine.previewFrame(
+            inputURL: inputVideo,
+            atSeconds: 0.25,
+            options: VideoUpscaleOptions(preset: .universal, scale: 2, engine: .coreml)
+        )
+        #expect(preview.upscaled.width == 640)
+        #expect(preview.upscaled.height == 360)
+        let previewStats = try meanAndStdRGB(cgImage: preview.upscaled)
+        #expect(previewStats.mean > 0.15)
+    }
+
+    // MARK: - Test Helpers
+
+    private func meanAndStdRGB(of url: URL) throws -> (mean: Double, std: Double) {
+        let loaded = try ImageIOHelper.load(from: url)
+        return try meanAndStdRGB(cgImage: loaded.cgImage)
+    }
+
+    private func meanAndStdRGB(cgImage: CGImage) throws -> (mean: Double, std: Double) {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let planar = try ImageIOHelper.extractPlanarRGBAndAlpha(from: cgImage, colorSpace: cs)
+        let n = Double(max(planar.rgb.count, 1))
+        var sum: Double = 0
+        for v in planar.rgb { sum += Double(v) }
+        let mean = sum / n
+        var sq: Double = 0
+        for v in planar.rgb {
+            let d = Double(v) - mean
+            sq += d * d
+        }
+        return (mean, sqrt(sq / n))
+    }
+
+    private func synthesizeTestVideo(
+        to url: URL,
+        width: Int,
+        height: Int,
+        fps: Int32,
+        frameCount: Int,
+        includeAudio: Bool
+    ) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ]
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoIn,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        writer.add(videoIn)
+
+        var audioIn: AVAssetWriterInput?
+        if includeAudio {
+            let audioSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44100.0,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 64000,
+            ]
+            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            writer.add(aIn)
+            audioIn = aIn
+        }
+
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        for idx in 0..<frameCount {
+            while !videoIn.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var pb: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pb)
+            let buf = pb!
+            CVPixelBufferLockBaseAddress(buf, [])
+            if let ctx = CGContext(
+                data: CVPixelBufferGetBaseAddress(buf),
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: CVPixelBufferGetBytesPerRow(buf),
+                space: cs,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) {
+                // Smooth sky gradient + moving bright orange circle
+                ctx.setFillColor(red: 0.22, green: 0.36, blue: 0.58, alpha: 1.0)
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                ctx.setFillColor(red: 0.16, green: 0.48, blue: 0.28, alpha: 1.0)
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 3))
+                let cx = CGFloat(40 + idx * 14)
+                let cy = CGFloat(height / 2) + sin(CGFloat(idx) * 0.4) * 24
+                ctx.setFillColor(red: 0.96, green: 0.48, blue: 0.20, alpha: 1.0)
+                ctx.fillEllipse(in: CGRect(x: cx - 24, y: cy - 24, width: 48, height: 48))
+            }
+            CVPixelBufferUnlockBaseAddress(buf, [])
+            adaptor.append(buf, withPresentationTime: CMTime(value: CMTimeValue(idx), timescale: fps))
+        }
+        videoIn.markAsFinished()
+
+        if let audioIn {
+            let sampleRate: Double = 44100
+            let totalSamples = Int((Double(frameCount) / Double(fps)) * sampleRate)
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: sampleRate,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: 2,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: 2,
+                mChannelsPerFrame: 1,
+                mBitsPerChannel: 16,
+                mReserved: 0
+            )
+            var formatDesc: CMAudioFormatDescription?
+            CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &formatDesc)
+
+            let chunk = 1024
+            var offset = 0
+            while offset < totalSamples {
+                while !audioIn.isReadyForMoreMediaData {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                let count = min(chunk, totalSamples - offset)
+                var pcm = [Int16](repeating: 0, count: count)
+                for i in 0..<count {
+                    let t = Double(offset + i) / sampleRate
+                    pcm[i] = Int16(sin(2.0 * .pi * 440.0 * t) * 8000.0)
+                }
+                let byteLen = count * 2
+                var blockBuf: CMBlockBuffer?
+                CMBlockBufferCreateWithMemoryBlock(
+                    allocator: nil, memoryBlock: nil, blockLength: byteLen,
+                    blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+                    dataLength: byteLen, flags: 0, blockBufferOut: &blockBuf
+                )
+                pcm.withUnsafeBytes { raw in
+                    _ = CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: blockBuf!, offsetIntoDestination: 0, dataLength: byteLen)
+                }
+                var timing = CMSampleTimingInfo(
+                    duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+                    presentationTimeStamp: CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(sampleRate)),
+                    decodeTimeStamp: .invalid
+                )
+                var sampleBuf: CMSampleBuffer?
+                CMSampleBufferCreate(
+                    allocator: nil, dataBuffer: blockBuf, dataReady: true,
+                    makeDataReadyCallback: nil, refcon: nil, formatDescription: formatDesc,
+                    sampleCount: count, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                    sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &sampleBuf
+                )
+                if let sampleBuf {
+                    audioIn.append(sampleBuf)
+                }
+                offset += count
+            }
+            audioIn.markAsFinished()
+        }
+
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw UpsclrError.videoError("Failed to synthesize test video: \(writer.error?.localizedDescription ?? "unknown")")
+        }
     }
 }

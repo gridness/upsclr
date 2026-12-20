@@ -138,11 +138,11 @@ Depth uses native macOS 26/27 Liquid Glass (`GlassEffectContainer` + `.glassEffe
 
 ## Components
 
-- **Unified Toolbar (`MainWorkspaceView`):** Leading (`+` Open, Clear), Principal (`Auto · Photo/Art/Universal` preset menu with SF Symbol + `2×`/`4×` segmented control), Trailing (prominent `Upscale` button with icon + label, one-click `Copy`, `Save`/`Export All`, and `Inspector` toggle).
-- **Split Compare Stage (`CompareCanvasView`):** Named coordinate space (`"compareSplit"`) prevents drag feedback jitter; double-click toggles Fit ↔ 100%; `CanvasInteractionBridge` wires two-finger scroll-pan, trackpad pinch-zoom, and Spacebar hold-to-peek original.
-- **Floating Liquid Glass Bottom HUD (`UpsclrGlassContainer`):** Groups Compare Mode (`Split` / `After` / `Before`), Zoom capsule (`-`, `Fit` / `%` menu, `+`), and Live Progress / Result capsule (`1.79s · Art · Hold Space for original`).
-- **Grouped Inspector (`InspectorView`):** Native macOS `Form` (`.formStyle(.grouped)`, `.controlSize(.small)`) with four sections: `Image` (dimensions, color profile, alpha, Auto Pick + reason), `Model` (preset, scale, explicit override), `Export` (format, lossy quality, suffix, metadata), and collapsed `Engine` disclosure (tile size, seam overlap, compute units).
-- **Settings Window (`SettingsView`):** Native macOS `Settings` scene (`560 × 460 pt`) with `General`, `Models`, and `CLI & Skill` tabs synced directly with `~/.config/upsclr/config.json`.
+- **Unified Toolbar (`MainWorkspaceView`):** Leading (`+` Open, Clear), Principal (`Auto · Photo/Art/Universal/Apple SR` preset menu with SF Symbol + `2×`/`4×` segmented control for images, or `1×`/`2×`/`4×` + `FPS` frame-gen menu for videos), Trailing (prominent `Upscale`/`Generate FPS` button with icon + label, one-click `Copy`, `Save`/`Export All`, and `Inspector` toggle).
+- **Split Compare Stage (`CompareCanvasView`, `VideoStageView`):** Named coordinate space (`"compareSplit"` / `"videoSplit"`) prevents drag feedback jitter; double-click toggles Fit ↔ 100% on images; `CanvasInteractionBridge` wires two-finger scroll-pan, trackpad pinch-zoom, and Spacebar hold-to-peek original (or Play/Pause for videos); videos support synced Before/After/Split playback plus instant single-frame Split preview before full render.
+- **Floating Liquid Glass Bottom HUD (`UpsclrGlassContainer`):** Groups Compare Mode (`Split` / `After` / `Before`), Zoom capsule (images) or Play/Pause + timecode scrubber (videos), and Live Progress / Result / Preview Frame capsule.
+- **Grouped Inspector (`InspectorView`):** Native macOS `Form` (`.formStyle(.grouped)`, `.controlSize(.small)`) adapting seamlessly between Image (`Image`, `Model`, `Export`, `Core ML Engine`) and Video (`Video`, `Upscaling`, `Frame Generation`, `Export`, `Core ML Engine`).
+- **Settings Window (`SettingsView`):** Native macOS `Settings` scene (`560 × 460 pt`) with `General` (including Video Defaults), `Models` (including Apple VideoToolbox engines status & download), and `CLI & Skill` tabs synced directly with `~/.config/upsclr/config.json`.
 
 ## Do's and Don'ts
 

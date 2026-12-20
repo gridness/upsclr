@@ -1,11 +1,12 @@
 # Upsclr v1.0.0 <!-- x-release-please-version -->
 
-Native macOS offline image upscaler for Apple Silicon. Runs Core ML models directly on the Neural Engine and Metal GPU with zero cloud calls.
+Native macOS offline image and video upscaler with optical-flow frame generation for Apple Silicon. Runs Core ML and Apple VideoToolbox directly on the Neural Engine and Metal GPU with zero cloud calls.
 
 Ships with:
 
-- **Upsclr.app.** SwiftUI macOS app with drag-and-drop, split before/after loupe, batch queue, and settings.
-- **Built-in `upsclr` CLI.** Embedded at `Upsclr.app/Contents/MacOS/upsclr`, sharing the same Core ML engine and `~/.config/upsclr/config.json`.
+- **Upsclr.app.** SwiftUI macOS app with drag-and-drop for images and videos, split before/after loupe, synced before/after video compare, single-frame preview, batch queue, and settings.
+- **Built-in `upsclr` CLI.** Embedded at `Upsclr.app/Contents/MacOS/upsclr`, sharing the same Core ML + VideoToolbox engines and `~/.config/upsclr/config.json`.
+- **Video upscaling + frame generation.** Dual-engine video pipeline (`auto` picks Apple Temporal SR on macOS 26+ for live-action <= 1080p, or Upsclr Core ML models for art/anime, >1080p, macOS 15, and strict offline use) plus VideoToolbox Frame Rate Conversion (2x, 4x, 60/120 fps up to 8K) with scene-cut protection and lossless audio passthrough.
 - **Shell autocompletions.** Zsh, bash, and fish via `upsclr completions install`.
 - **Agent skill.** Installable `SKILL.md` via `upsclr skill install` so AI agents can run and configure Upsclr.
 
@@ -56,6 +57,9 @@ Run directly from the built app bundle before installing globally:
 ./dist/Upsclr.app/Contents/MacOS/upsclr info
 ./dist/Upsclr.app/Contents/MacOS/upsclr upscale photo.jpg --preset photo --scale 4
 ./dist/Upsclr.app/Contents/MacOS/upsclr upscale art.png --preset art --scale 2 -o art_2x.png --json
+./dist/Upsclr.app/Contents/MacOS/upsclr upscale clip.mp4 --scale 2 --fps 60 --json
+./dist/Upsclr.app/Contents/MacOS/upsclr upscale anime.mp4 --preset art --video-engine coreml --scale 2 --fps 2x
+./dist/Upsclr.app/Contents/MacOS/upsclr upscale clip.mp4 --scale 1 --fps 60 -o clip_60fps.mp4
 ./dist/Upsclr.app/Contents/MacOS/upsclr config set preset photo
 ./dist/Upsclr.app/Contents/MacOS/upsclr models list
 ```

@@ -11,19 +11,25 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case suffix
     case preserveMetadata = "preserve-metadata"
     case customModelsDir = "custom-models-dir"
+    case videoEngine = "video-engine"
+    case videoCodec = "video-codec"
+    case videoFPS = "video-fps"
 
     public var description: String {
         switch self {
         case .preset: return "Default upscaling preset (auto, universal, photo, art)"
         case .scale: return "Default scale factor (2 or 4)"
-        case .format: return "Default output format (same, png, jpeg, heic, tiff)"
-        case .quality: return "Lossy quality for JPEG/HEIC (0.1 to 1.0)"
+        case .format: return "Default image output format (same, png, jpeg, heic, tiff)"
+        case .quality: return "Lossy quality for JPEG/HEIC/HEVC/H.264 (0.1 to 1.0)"
         case .tileSize: return "Override tile size in pixels (auto, 256, 512)"
         case .tileOverlap: return "Tile overlap in pixels for seam feathering (8 to 64)"
         case .compute: return "Core ML compute units (all, cpuAndGPU, cpuAndNeuralEngine, cpuOnly)"
         case .suffix: return "Filename suffix when no explicit output path is given"
         case .preserveMetadata: return "Copy EXIF/IPTC/GPS metadata to output (true or false)"
         case .customModelsDir: return "Optional directory for user Core ML models"
+        case .videoEngine: return "Video upscaling engine (auto, apple, coreml)"
+        case .videoCodec: return "Video output codec (hevc, h264, prores)"
+        case .videoFPS: return "Video frame generation target (source, 2x, 4x, 60, 120)"
         }
     }
 }
@@ -39,6 +45,9 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
     public var outputSuffix: String
     public var preserveMetadata: Bool
     public var customModelsDir: String?
+    public var videoEngine: VideoEnginePreference
+    public var videoCodec: VideoCodec
+    public var videoFPS: FrameRateTarget
 
     public static let `default` = UpsclrConfig(
         preset: .auto,
@@ -50,7 +59,10 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         compute: .all,
         outputSuffix: "_upscaled",
         preserveMetadata: true,
-        customModelsDir: nil
+        customModelsDir: nil,
+        videoEngine: .auto,
+        videoCodec: .hevc,
+        videoFPS: .source
     )
 
     public init(
@@ -63,7 +75,10 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         compute: ComputePreference = .all,
         outputSuffix: String = "_upscaled",
         preserveMetadata: Bool = true,
-        customModelsDir: String? = nil
+        customModelsDir: String? = nil,
+        videoEngine: VideoEnginePreference = .auto,
+        videoCodec: VideoCodec = .hevc,
+        videoFPS: FrameRateTarget = .source
     ) {
         self.preset = preset
         self.scale = scale
@@ -75,6 +90,43 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         self.outputSuffix = outputSuffix
         self.preserveMetadata = preserveMetadata
         self.customModelsDir = customModelsDir
+        self.videoEngine = videoEngine
+        self.videoCodec = videoCodec
+        self.videoFPS = videoFPS
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case preset
+        case scale
+        case format
+        case quality
+        case tileSize
+        case tileOverlap
+        case compute
+        case outputSuffix
+        case preserveMetadata
+        case customModelsDir
+        case videoEngine
+        case videoCodec
+        case videoFPS
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let def = UpsclrConfig.default
+        self.preset = try c.decodeIfPresent(UpscalePreset.self, forKey: .preset) ?? def.preset
+        self.scale = try c.decodeIfPresent(Int.self, forKey: .scale) ?? def.scale
+        self.format = try c.decodeIfPresent(OutputFormat.self, forKey: .format) ?? def.format
+        self.quality = try c.decodeIfPresent(Double.self, forKey: .quality) ?? def.quality
+        self.tileSize = try c.decodeIfPresent(Int.self, forKey: .tileSize)
+        self.tileOverlap = try c.decodeIfPresent(Int.self, forKey: .tileOverlap) ?? def.tileOverlap
+        self.compute = try c.decodeIfPresent(ComputePreference.self, forKey: .compute) ?? def.compute
+        self.outputSuffix = try c.decodeIfPresent(String.self, forKey: .outputSuffix) ?? def.outputSuffix
+        self.preserveMetadata = try c.decodeIfPresent(Bool.self, forKey: .preserveMetadata) ?? def.preserveMetadata
+        self.customModelsDir = try c.decodeIfPresent(String.self, forKey: .customModelsDir)
+        self.videoEngine = try c.decodeIfPresent(VideoEnginePreference.self, forKey: .videoEngine) ?? def.videoEngine
+        self.videoCodec = try c.decodeIfPresent(VideoCodec.self, forKey: .videoCodec) ?? def.videoCodec
+        self.videoFPS = try c.decodeIfPresent(FrameRateTarget.self, forKey: .videoFPS) ?? def.videoFPS
     }
 
     public func stringValue(for key: ConfigKey) -> String {
@@ -89,6 +141,9 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         case .suffix: return outputSuffix
         case .preserveMetadata: return preserveMetadata ? "true" : "false"
         case .customModelsDir: return customModelsDir ?? ""
+        case .videoEngine: return videoEngine.rawValue
+        case .videoCodec: return videoCodec.rawValue
+        case .videoFPS: return videoFPS.rawString
         }
     }
 
@@ -167,6 +222,36 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
 
         case .customModelsDir:
             customModelsDir = trimmed.isEmpty ? nil : (trimmed as NSString).expandingTildeInPath
+
+        case .videoEngine:
+            guard let parsed = VideoEnginePreference(rawValue: trimmed.lowercased()) else {
+                throw UpsclrError.invalidConfigValue(
+                    key: key.rawValue,
+                    value: trimmed,
+                    allowed: VideoEnginePreference.allCases.map(\.rawValue).joined(separator: ", ")
+                )
+            }
+            videoEngine = parsed
+
+        case .videoCodec:
+            guard let parsed = VideoCodec(rawValue: trimmed.lowercased()) else {
+                throw UpsclrError.invalidConfigValue(
+                    key: key.rawValue,
+                    value: trimmed,
+                    allowed: VideoCodec.allCases.map(\.rawValue).joined(separator: ", ")
+                )
+            }
+            videoCodec = parsed
+
+        case .videoFPS:
+            guard let parsed = FrameRateTarget(parsing: trimmed) else {
+                throw UpsclrError.invalidConfigValue(
+                    key: key.rawValue,
+                    value: trimmed,
+                    allowed: "source, 2x, 4x, or target fps (12 to 240)"
+                )
+            }
+            videoFPS = parsed
         }
     }
 
@@ -183,6 +268,9 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         case .suffix: outputSuffix = def.outputSuffix
         case .preserveMetadata: preserveMetadata = def.preserveMetadata
         case .customModelsDir: customModelsDir = def.customModelsDir
+        case .videoEngine: videoEngine = def.videoEngine
+        case .videoCodec: videoCodec = def.videoCodec
+        case .videoFPS: videoFPS = def.videoFPS
         }
     }
 }

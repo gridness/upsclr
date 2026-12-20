@@ -88,6 +88,35 @@ struct SettingsView: View {
                     }
             }
 
+            Section("Video Defaults") {
+                Picker("Video Engine", selection: $coordinator.sharedConfig.videoEngine) {
+                    ForEach(VideoEnginePreference.allCases, id: \.self) { e in
+                        Text(e.displayName).tag(e)
+                    }
+                }
+                .onChange(of: coordinator.sharedConfig.videoEngine) { _, _ in
+                    coordinator.saveSharedConfig(coordinator.sharedConfig)
+                }
+
+                Picker("Frame Generation", selection: $coordinator.sharedConfig.videoFPS) {
+                    ForEach(FrameRateTarget.presets, id: \.self) { f in
+                        Text(f.displayName).tag(f)
+                    }
+                }
+                .onChange(of: coordinator.sharedConfig.videoFPS) { _, _ in
+                    coordinator.saveSharedConfig(coordinator.sharedConfig)
+                }
+
+                Picker("Video Codec", selection: $coordinator.sharedConfig.videoCodec) {
+                    ForEach(VideoCodec.allCases, id: \.self) { c in
+                        Text(c.displayName).tag(c)
+                    }
+                }
+                .onChange(of: coordinator.sharedConfig.videoCodec) { _, _ in
+                    coordinator.saveSharedConfig(coordinator.sharedConfig)
+                }
+            }
+
             Section("Updates") {
                 Toggle("Automatically check for updates", isOn: $updater.automaticallyChecksForUpdates)
                     .disabled(!updater.isAvailable)
@@ -160,6 +189,46 @@ struct SettingsView: View {
                 .padding(.vertical, 3)
             }
             .listStyle(.inset)
+
+            GroupBox("Apple VideoToolbox Video Engines") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Apple Temporal Super-Resolution (≤1080p)")
+                                .font(.subheadline.weight(.medium))
+                            Text(coordinator.videoCapabilities.appleSuperResolutionModelState.displayName)
+                                .font(.caption)
+                                .foregroundStyle(coordinator.videoCapabilities.appleSuperResolutionModelState == .ready ? .green : .secondary)
+                        }
+                        Spacer()
+                        if coordinator.isDownloadingAppleSR {
+                            ProgressView(value: coordinator.appleSRDownloadProgress)
+                                .frame(width: 80)
+                        } else if coordinator.videoCapabilities.appleSuperResolutionSupported
+                            && coordinator.videoCapabilities.appleSuperResolutionModelState == .downloadRequired
+                        {
+                            Button("Download") {
+                                coordinator.downloadAppleSRModel()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    Divider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("VideoToolbox Frame Rate Conversion (≤8K)")
+                                .font(.subheadline.weight(.medium))
+                            Text(coordinator.videoCapabilities.frameRateConversionSupported ? "Ready (built into macOS)" : "Requires macOS 15.4+ on Apple Silicon")
+                                .font(.caption)
+                                .foregroundStyle(coordinator.videoCapabilities.frameRateConversionSupported ? .green : .secondary)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
         .padding(16)
     }

@@ -11,7 +11,31 @@ public enum UpsclrInfo {
         "png", "jpg", "jpeg", "webp", "heic", "heif", "tif", "tiff", "bmp", "gif",
     ]
 
+    public static let supportedVideoExtensions: Set<String> = [
+        "mp4", "mov", "m4v",
+    ]
+
+    public static let allSupportedExtensions: Set<String> = supportedExtensions.union(supportedVideoExtensions)
+
     public static let supportedInputTypes: [UTType] = [
         .png, .jpeg, .heic, .tiff, .webP, .bmp, .gif, .image,
     ]
+
+    public static let supportedVideoInputTypes: [UTType] = [
+        .mpeg4Movie, .quickTimeMovie, .appleProtectedMPEG4Video, .movie,
+    ]
+
+    public static let allSupportedInputTypes: [UTType] = supportedInputTypes + supportedVideoInputTypes
+
+    public static func isImageURL(_ url: URL) -> Bool {
+        supportedExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public static func isVideoURL(_ url: URL) -> Bool {
+        supportedVideoExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public static func isSupportedMediaURL(_ url: URL) -> Bool {
+        allSupportedExtensions.contains(url.pathExtension.lowercased())
+    }
 }

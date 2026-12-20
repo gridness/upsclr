@@ -251,6 +251,7 @@ struct InfoCommand: ParsableCommand {
         let appBundlePath: String?
         let modelCount: Int
         let modelIDs: [String]
+        let video: VideoCapabilitiesStatus
         let cli: CLIInstallStatus
         let skills: [SkillInstallStatus]
         let completions: [CompletionInstallStatus]
@@ -261,6 +262,7 @@ struct InfoCommand: ParsableCommand {
         let config = store.load()
         let customDir = config.customModelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let models = ModelRegistry(customModelsDirectory: customDir).listModels()
+        let videoCaps = VideoCapabilities.status()
 
         let payload = Payload(
             version: UpsclrInfo.version,
@@ -269,6 +271,7 @@ struct InfoCommand: ParsableCommand {
             appBundlePath: CLIInstaller.locateAppBundle()?.path,
             modelCount: models.count,
             modelIDs: models.map(\.id),
+            video: videoCaps,
             cli: CLIInstaller.cliStatus(),
             skills: SkillManager.allStatuses(),
             completions: CLIInstaller.completionStatuses()
@@ -284,6 +287,8 @@ struct InfoCommand: ParsableCommand {
         print("App bundle:  \(payload.appBundlePath ?? "not found")")
         print("Config:      \(payload.configPath)")
         print("Models (\(payload.modelCount)):  \(payload.modelIDs.joined(separator: ", "))")
+        print("Video SR:    Apple Temporal SR (\(videoCaps.appleSuperResolutionModelState.displayName)), Core ML (Ready)")
+        print("Frame Gen:   VideoToolbox FRC (\(videoCaps.frameRateConversionSupported ? "Ready, up to 8K" : "Unsupported"))")
         print("CLI link:    \(payload.cli.installed ? payload.cli.linkPath : "not linked (\(payload.cli.linkPath))")")
         let installedSkills = payload.skills.filter(\.installed).map(\.target)
         print("Skills:      \(installedSkills.isEmpty ? "none installed (run: upsclr skill install)" : installedSkills.joined(separator: ", "))")
@@ -321,12 +326,12 @@ struct InstallCLICommand: ParsableCommand {
 struct GUICommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "gui",
-        abstract: "Open the Upsclr macOS app, optionally with image files."
+        abstract: "Open the Upsclr macOS app, optionally with image or video files."
     )
 
     @Argument(
-        help: "Optional image files to open in Upsclr.app.",
-        completion: .file(extensions: Array(UpsclrInfo.supportedExtensions).sorted())
+        help: "Optional image or video files to open in Upsclr.app.",
+        completion: .file(extensions: Array(UpsclrInfo.allSupportedExtensions).sorted())
     )
     var files: [String] = []
 

@@ -2,21 +2,42 @@ import ArgumentParser
 import Foundation
 import UpsclrCore
 
+private enum MediaOutputSummary: Encodable {
+    case image(UpscaleFileSummary)
+    case video(VideoUpscaleSummary)
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .image(let summary):
+            try summary.encode(to: encoder)
+        case .video(let summary):
+            try summary.encode(to: encoder)
+        }
+    }
+
+    var outputPath: String {
+        switch self {
+        case .image(let s): return s.outputPath
+        case .video(let s): return s.outputPath
+        }
+    }
+}
+
 struct UpscaleCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "upscale",
-        abstract: "Upscale one or more images or folders offline."
+        abstract: "Upscale images or videos (with optional frame generation) locally on Apple Silicon."
     )
 
     @Argument(
-        help: "Input image files or directories.",
-        completion: .file(extensions: Array(UpsclrInfo.supportedExtensions).sorted())
+        help: "Input image/video files or directories.",
+        completion: .file(extensions: Array(UpsclrInfo.allSupportedExtensions).sorted())
     )
     var inputs: [String]
 
     @Option(
         name: [.short, .long],
-        help: "Output file path (single image) or directory (batch).",
+        help: "Output file path (single file) or directory (batch).",
         completion: .file()
     )
     var output: String?
@@ -30,8 +51,8 @@ struct UpscaleCommand: AsyncParsableCommand {
 
     @Option(
         name: [.short, .long],
-        help: "Scale factor: 2 or 4.",
-        completion: .list(["2", "4"])
+        help: "Scale factor: 2 or 4 (or 1 for video frame-generation-only).",
+        completion: .list(["1", "2", "4"])
     )
     var scale: Int?
 
@@ -53,22 +74,49 @@ struct UpscaleCommand: AsyncParsableCommand {
 
     @Option(
         name: [.short, .long],
-        help: "Output format: same, png, jpeg, heic, or tiff.",
+        help: "Image output format: same, png, jpeg, heic, or tiff.",
         completion: .list(OutputFormat.allCases.map(\.rawValue))
     )
     var format: OutputFormat?
 
-    @Option(name: [.short, .long], help: "Lossy compression quality for JPEG/HEIC (0.1 to 1.0).")
+    @Option(name: [.short, .long], help: "Lossy compression quality for JPEG/HEIC/HEVC/H.264 (0.1 to 1.0).")
     var quality: Double?
 
     @Option(
         name: .long,
-        help: "Override tile size in pixels (256 or 512).",
+        help: "Video upscaling engine: auto, apple (VideoToolbox Temporal SR), or coreml.",
+        completion: .list(VideoEnginePreference.allCases.map(\.rawValue))
+    )
+    var videoEngine: VideoEnginePreference?
+
+    @Option(
+        name: .long,
+        help: "Video frame generation target: source, 2x, 4x, or target fps like 60 or 120.",
+        completion: .list(["source", "2x", "4x", "60", "120"])
+    )
+    var fps: String?
+
+    @Option(
+        name: .long,
+        help: "Video output codec: hevc, h264, or prores.",
+        completion: .list(VideoCodec.allCases.map(\.rawValue))
+    )
+    var codec: VideoCodec?
+
+    @Flag(name: .long, help: "Drop audio tracks when processing videos (default preserves audio passthrough).")
+    var noAudio: Bool = false
+
+    @Flag(name: .long, help: "Strict offline mode: never download Apple's Temporal SR OS model on demand.")
+    var offline: Bool = false
+
+    @Option(
+        name: .long,
+        help: "Override Core ML tile size in pixels (256 or 512).",
         completion: .list(["256", "512"])
     )
     var tileSize: Int?
 
-    @Option(name: .long, help: "Overlap in pixels between tiles for seam blending (8 to 64).")
+    @Option(name: .long, help: "Overlap in pixels between Core ML tiles for seam blending (8 to 64).")
     var tileOverlap: Int?
 
     @Option(
@@ -87,7 +135,7 @@ struct UpscaleCommand: AsyncParsableCommand {
     @Flag(name: [.short, .long], help: "Scan input directories recursively.")
     var recursive: Bool = false
 
-    @Flag(name: .long, help: "Strip EXIF/IPTC/GPS metadata from outputs.")
+    @Flag(name: .long, help: "Strip EXIF/IPTC/GPS metadata from image outputs.")
     var noMetadata: Bool = false
 
     @Flag(name: .long, help: "Output structured JSON result.")
@@ -100,11 +148,22 @@ struct UpscaleCommand: AsyncParsableCommand {
         let config = ConfigStore().load()
         let customDir = config.customModelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let registry = ModelRegistry(customModelsDirectory: customDir)
-        let engine = UpscaleEngine(registry: registry)
+        let imageEngine = UpscaleEngine(registry: registry)
+        let videoEngineActor = VideoUpscaleEngine(registry: registry)
+
+        let parsedFPS: FrameRateTarget
+        if let fps {
+            guard let parsed = FrameRateTarget(parsing: fps) else {
+                throw ValidationError("Invalid --fps value '\(fps)'. Use source, 2x, 4x, or a target fps like 60 or 120.")
+            }
+            parsedFPS = parsed
+        } else {
+            parsedFPS = config.videoFPS
+        }
 
         let resolvedFiles = try collectInputFiles(paths: inputs, recursive: recursive)
         guard !resolvedFiles.isEmpty else {
-            throw ValidationError("No supported image files found in inputs.")
+            throw ValidationError("No supported image or video files found in inputs.")
         }
 
         let explicitOutputURL = output.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -118,11 +177,12 @@ struct UpscaleCommand: AsyncParsableCommand {
             return explicitOutputURL.hasDirectoryPath || explicitOutputURL.pathExtension.isEmpty
         }()
 
-        let options = UpscaleOptions(
+        let targetSize = TargetSize(width: width, height: height, maxEdge: maxEdge)
+        let imageOptions = UpscaleOptions(
             preset: preset ?? config.preset,
             scale: scale ?? config.scale,
             modelID: model,
-            targetSize: TargetSize(width: width, height: height, maxEdge: maxEdge),
+            targetSize: targetSize,
             format: format ?? config.format,
             quality: quality ?? config.quality,
             tileSize: tileSize ?? config.tileSize,
@@ -131,9 +191,25 @@ struct UpscaleCommand: AsyncParsableCommand {
             preserveMetadata: noMetadata ? false : config.preserveMetadata
         )
 
+        let videoOptions = VideoUpscaleOptions(
+            preset: preset ?? config.preset,
+            scale: scale ?? config.scale,
+            modelID: model,
+            targetSize: targetSize,
+            engine: videoEngine ?? config.videoEngine,
+            frameRateTarget: parsedFPS,
+            codec: codec ?? config.videoCodec,
+            quality: quality ?? config.quality,
+            preserveAudio: !noAudio,
+            allowAppleModelDownload: !offline,
+            tileSize: tileSize ?? config.tileSize,
+            tileOverlap: tileOverlap ?? config.tileOverlap,
+            compute: compute ?? config.compute
+        )
+
         let effectiveSuffix = suffix ?? config.outputSuffix
         let showProgress = !quiet && !json
-        var summaries: [UpscaleFileSummary] = []
+        var outputs: [MediaOutputSummary] = []
 
         for (idx, fileURL) in resolvedFiles.enumerated() {
             let fileOutputURL: URL? = {
@@ -144,39 +220,82 @@ struct UpscaleCommand: AsyncParsableCommand {
                 return explicitOutputURL
             }()
 
-            if showProgress {
-                let prefix = resolvedFiles.count > 1 ? "[\(idx + 1)/\(resolvedFiles.count)] " : ""
-                fputs("\(prefix)\(fileURL.lastPathComponent)... ", stderr)
-                fflush(stderr)
-            }
+            let prefix = resolvedFiles.count > 1 ? "[\(idx + 1)/\(resolvedFiles.count)] " : ""
 
-            let summary = try await engine.upscaleFile(
-                inputURL: fileURL,
-                outputURL: fileOutputURL,
-                outputSuffix: effectiveSuffix,
-                overwrite: overwrite,
-                options: options
-            )
-            summaries.append(summary)
-
-            if showProgress {
-                fputs(
-                    "\(summary.inputWidth)x\(summary.inputHeight) -> \(summary.outputWidth)x\(summary.outputHeight) "
-                        + "(\(summary.modelID), \(String(format: "%.2fs", summary.elapsedSeconds)))\n",
-                    stderr
+            if UpsclrInfo.isVideoURL(fileURL) {
+                let fileName = fileURL.lastPathComponent
+                let progressHandler: (@Sendable (VideoUpscaleProgress) -> Void)?
+                if showProgress {
+                    progressHandler = { progress in
+                        var line = "\r\(prefix)\(fileName): \(progress.stage)"
+                        if let pfps = progress.processingFPS, pfps > 0.05 {
+                            line += String(format: " (%.1f fps", pfps)
+                            if let eta = progress.etaSeconds, eta >= 1.0 {
+                                line += String(format: ", ~%.0fs left", eta)
+                            }
+                            line += ")"
+                        }
+                        if let data = (line + "   ").data(using: .utf8) {
+                            FileHandle.standardError.write(data)
+                        }
+                    }
+                } else {
+                    progressHandler = nil
+                }
+                let summary = try await videoEngineActor.upscaleVideo(
+                    inputURL: fileURL,
+                    outputURL: fileOutputURL,
+                    outputSuffix: effectiveSuffix,
+                    overwrite: overwrite,
+                    options: videoOptions,
+                    onProgress: progressHandler
                 )
+                outputs.append(.video(summary))
+
+                if showProgress {
+                    let fpsTag = summary.frameGenUsed
+                        ? String(format: "@%.0f->%.0ffps", summary.inputFPS, summary.outputFPS)
+                        : String(format: "@%.0ffps", summary.outputFPS)
+                    fputs(
+                        "\r\(prefix)\(fileName): \(summary.inputWidth)x\(summary.inputHeight) -> \(summary.outputWidth)x\(summary.outputHeight)\(fpsTag) "
+                            + "(\(summary.modelID), \(String(format: "%.2fs", summary.elapsedSeconds)))          \n",
+                        stderr
+                    )
+                }
+            } else {
+                if showProgress {
+                    fputs("\(prefix)\(fileURL.lastPathComponent)... ", stderr)
+                    fflush(stderr)
+                }
+
+                let summary = try await imageEngine.upscaleFile(
+                    inputURL: fileURL,
+                    outputURL: fileOutputURL,
+                    outputSuffix: effectiveSuffix,
+                    overwrite: overwrite,
+                    options: imageOptions
+                )
+                outputs.append(.image(summary))
+
+                if showProgress {
+                    fputs(
+                        "\(summary.inputWidth)x\(summary.inputHeight) -> \(summary.outputWidth)x\(summary.outputHeight) "
+                            + "(\(summary.modelID), \(String(format: "%.2fs", summary.elapsedSeconds)))\n",
+                        stderr
+                    )
+                }
             }
         }
 
         if json {
-            if summaries.count == 1 {
-                try CLIJSON.printEncoded(summaries[0])
+            if outputs.count == 1 {
+                try CLIJSON.printEncoded(outputs[0])
             } else {
-                try CLIJSON.printEncoded(summaries)
+                try CLIJSON.printEncoded(outputs)
             }
         } else {
-            for s in summaries {
-                print(s.outputPath)
+            for item in outputs {
+                print(item.outputPath)
             }
         }
     }
@@ -205,7 +324,7 @@ struct UpscaleCommand: AsyncParsableCommand {
                     options: [.skipsHiddenFiles]
                 ) else { continue }
                 for case let item as URL in enumerator {
-                    if UpsclrInfo.supportedExtensions.contains(item.pathExtension.lowercased()) {
+                    if UpsclrInfo.isSupportedMediaURL(item) {
                         results.append(item)
                     }
                 }
@@ -216,7 +335,7 @@ struct UpscaleCommand: AsyncParsableCommand {
                     options: [.skipsHiddenFiles]
                 )
                 for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                    if UpsclrInfo.supportedExtensions.contains(item.pathExtension.lowercased()) {
+                    if UpsclrInfo.isSupportedMediaURL(item) {
                         results.append(item)
                     }
                 }

@@ -55,7 +55,7 @@ final class InteractionMonitorView: NSView {
             }
         }
 
-        // Spacebar hold-to-peek original (when this window is key and user is not typing in a text field)
+        // Spacebar: toggle Play/Pause for video, or hold-to-peek original for upscaled images
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow, let state = self.state else {
                 return event
@@ -63,6 +63,14 @@ final class InteractionMonitorView: NSView {
             guard event.keyCode == 49 else { return event } // Spacebar
             if window.firstResponder is NSTextView {
                 return event
+            }
+            if state.selectedItem?.isVideo == true {
+                if event.type == .keyDown && !event.isARepeat {
+                    Task { @MainActor in
+                        state.toggleVideoPlayPause()
+                    }
+                }
+                return nil
             }
             guard state.selectedItem?.upscaledNSImage != nil else {
                 return event

@@ -16,7 +16,11 @@ struct CompareCanvasView: View {
                 .allowsHitTesting(false)
 
             if let item = state.selectedItem {
-                loadedStage(for: item)
+                if let videoMeta = item.videoMetadata {
+                    VideoStageView(state: state, item: item, metadata: videoMeta)
+                } else {
+                    loadedStage(for: item)
+                }
             } else {
                 emptyStage
             }
@@ -58,9 +62,9 @@ struct CompareCanvasView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 6) {
-                Text("Drop an image to upscale")
+                Text("Drop an image or video to upscale")
                     .font(.title2.weight(.medium))
-                Text("Offline Core ML on Apple Silicon. Auto chooses Photo, Art, or Universal.")
+                Text("Offline Core ML and VideoToolbox on Apple Silicon, with optical-flow frame generation.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -102,7 +106,7 @@ struct CompareCanvasView: View {
             ZStack {
                 // Centered image canvas
                 ZStack {
-                    if item.loaded.hasAlpha {
+                    if item.hasAlpha {
                         CheckerboardBackdrop()
                             .frame(width: displaySize.width, height: displaySize.height)
                     }
@@ -178,7 +182,7 @@ struct CompareCanvasView: View {
                     Spacer()
 
                     if state.items.count > 1 {
-                        batchTray
+                        BatchFilmstripView(state: state)
                     }
 
                     floatingBottomHUD(for: item)
@@ -365,9 +369,85 @@ struct CompareCanvasView: View {
         }
     }
 
-    // MARK: - Batch Filmstrip (shown only when 2+ images are loaded)
+    private func toastCapsule(message: String, isError: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isError ? .orange : .green)
+                .font(.caption)
+            Text(message)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            if !isError, state.lastSavedURL != nil, message.hasPrefix("Saved") || message.hasPrefix("Exported") {
+                Button("Reveal") {
+                    state.revealLastSavedInFinder()
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+            if isError {
+                Button {
+                    state.toastMessage = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .upsclrGlassCapsule()
+    }
 
-    private var batchTray: some View {
+    // MARK: - Helpers
+
+    private func computeDisplaySize(for item: UpscaleItem, in viewport: CGSize) -> CGSize {
+        let baseW = CGFloat(item.upscaledResult?.outputWidth ?? item.width)
+        let baseH = CGFloat(item.upscaledResult?.outputHeight ?? item.height)
+        guard baseW > 0, baseH > 0 else { return .zero }
+
+        let bottomReserve: CGFloat = state.items.count > 1 ? 166 : 96
+        let padW = max(120, viewport.width - 48)
+        let padH = max(120, viewport.height - bottomReserve)
+
+        if state.isFitMode {
+            let ratio = min(padW / baseW, padH / baseH)
+            return CGSize(width: baseW * ratio, height: baseH * ratio)
+        } else {
+            let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            let ptW = baseW / backingScale
+            let ptH = baseH / backingScale
+            return CGSize(width: ptW * state.zoomScale, height: ptH * state.zoomScale)
+        }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var foundAny = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                foundAny = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL? = if let data = item as? Data {
+                        URL(dataRepresentation: data, relativeTo: nil)
+                    } else {
+                        item as? URL
+                    }
+                    if let url {
+                        Task { @MainActor in
+                            state.openFiles([url])
+                        }
+                    }
+                }
+            }
+        }
+        return foundAny
+    }
+}
+
+struct BatchFilmstripView: View {
+    @Bindable var state: DocumentState
+
+    var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(state.items) { item in
@@ -379,6 +459,22 @@ struct CompareCanvasView: View {
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 68, height: 46)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            if item.isVideo {
+                                VStack {
+                                    Spacer()
+                                    HStack {
+                                        Image(systemName: "film")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(3)
+                                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                                        Spacer()
+                                    }
+                                }
+                                .frame(width: 68, height: 46)
+                                .padding(2)
+                            }
 
                             batchStatusBadge(for: item)
                                 .padding(3)
@@ -437,80 +533,6 @@ struct CompareCanvasView: View {
                 .foregroundStyle(.red)
                 .background(Color.white.clipShape(Circle()))
         }
-    }
-
-    private func toastCapsule(message: String, isError: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? .orange : .green)
-                .font(.caption)
-            Text(message)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-            if !isError, state.lastSavedURL != nil, message.hasPrefix("Saved") || message.hasPrefix("Exported") {
-                Button("Reveal") {
-                    state.revealLastSavedInFinder()
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-            }
-            if isError {
-                Button {
-                    state.toastMessage = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2)
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .upsclrGlassCapsule()
-    }
-
-    // MARK: - Helpers
-
-    private func computeDisplaySize(for item: UpscaleItem, in viewport: CGSize) -> CGSize {
-        let baseW = CGFloat(item.upscaledResult?.outputWidth ?? item.loaded.width)
-        let baseH = CGFloat(item.upscaledResult?.outputHeight ?? item.loaded.height)
-        guard baseW > 0, baseH > 0 else { return .zero }
-
-        let bottomReserve: CGFloat = state.items.count > 1 ? 166 : 96
-        let padW = max(120, viewport.width - 48)
-        let padH = max(120, viewport.height - bottomReserve)
-
-        if state.isFitMode {
-            let ratio = min(padW / baseW, padH / baseH)
-            return CGSize(width: baseW * ratio, height: baseH * ratio)
-        } else {
-            let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
-            let ptW = baseW / backingScale
-            let ptH = baseH / backingScale
-            return CGSize(width: ptW * state.zoomScale, height: ptH * state.zoomScale)
-        }
-    }
-
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        var foundAny = false
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                foundAny = true
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL? = if let data = item as? Data {
-                        URL(dataRepresentation: data, relativeTo: nil)
-                    } else {
-                        item as? URL
-                    }
-                    if let url {
-                        Task { @MainActor in
-                            state.openFiles([url])
-                        }
-                    }
-                }
-            }
-        }
-        return foundAny
     }
 }
 

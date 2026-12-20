@@ -194,6 +194,7 @@ private struct ManifestEntry: Codable {
 public enum UpsclrError: LocalizedError, Sendable {
     case imageLoadFailed(URL)
     case imageSaveFailed(URL, String)
+    case videoError(String)
     case modelNotFound(String)
     case noModelsAvailable([String])
     case invalidScale(Int)
@@ -210,12 +211,14 @@ public enum UpsclrError: LocalizedError, Sendable {
             return "Could not decode image at \(url.path)."
         case .imageSaveFailed(let url, let reason):
             return "Could not save image to \(url.path): \(reason)"
+        case .videoError(let reason):
+            return "Video processing failed: \(reason)"
         case .modelNotFound(let id):
             return "Model '\(id)' not found. Run 'upsclr models list' to see installed models."
         case .noModelsAvailable(let searched):
             return "No Core ML models found. Searched: \(searched.joined(separator: ", ")). Run 'just models' to build bundled models."
         case .invalidScale(let scale):
-            return "Unsupported scale \(scale)x. Supported scales are 2 and 4."
+            return "Unsupported scale \(scale)x. Supported scales are 2 and 4 (or 1 for video frame generation only)."
         case .invalidConfigKey(let key):
             return "Unknown config key '\(key)'."
         case .invalidConfigValue(let key, let value, let allowed):

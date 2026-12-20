@@ -73,25 +73,25 @@ struct UpsclrApp: App {
             }
 
             CommandGroup(after: .newItem) {
-                Button("Open Images…") {
+                Button("Open Images or Videos…") {
                     coordinator.activeSession?.presentOpenPanel()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
-                Button("Paste Image") {
+                Button("Paste Image or File") {
                     coordinator.activeSession?.pasteFromClipboard()
                 }
                 .keyboardShortcut("v", modifiers: .command)
 
                 Divider()
 
-                Button("Save Upscaled Image…") {
+                Button("Save Output…") {
                     coordinator.activeSession?.saveSelected()
                 }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(coordinator.activeSession?.selectedItem?.upscaledResult == nil)
+                .disabled(coordinator.activeSession?.selectedItem?.isCompleted != true)
 
-                Button("Export All Upscaled…") {
+                Button("Export All…") {
                     coordinator.activeSession?.exportAll()
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])

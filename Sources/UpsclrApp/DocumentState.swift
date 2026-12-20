@@ -24,44 +24,123 @@ enum ItemStatus: Equatable {
     }
 }
 
+enum MediaPayload {
+    case image(LoadedImage)
+    case video(VideoMetadata)
+}
+
 @MainActor
 @Observable
 final class UpscaleItem: Identifiable {
     let id = UUID()
     let sourceURL: URL?
     let displayName: String
-    let loaded: LoadedImage
+    let payload: MediaPayload
     let classification: ImageClassification
-    let originalNSImage: NSImage
+    let thumbnailNSImage: NSImage
+
+    // Image-specific state
     var upscaledResult: UpscaleResult?
     var upscaledNSImage: NSImage?
+
+    // Video-specific state
+    var videoResult: VideoUpscaleSummary?
+    var upscaledVideoURL: URL?
+    var videoPreviewOriginalNSImage: NSImage?
+    var videoPreviewUpscaledNSImage: NSImage?
+    var videoPreviewEngineLabel: String?
+
     var status: ItemStatus = .idle
     var savedURL: URL?
 
     init(loaded: LoadedImage, displayName: String) {
         self.sourceURL = loaded.sourceURL
         self.displayName = displayName
-        self.loaded = loaded
+        self.payload = .image(loaded)
         self.classification = ImageClassifier.classify(loaded)
-        self.originalNSImage = NSImage(
+        self.thumbnailNSImage = NSImage(
             cgImage: loaded.cgImage,
             size: NSSize(width: loaded.width, height: loaded.height)
         )
     }
 
-    var colorSpaceLabel: String {
-        if let name = loaded.colorSpace.name as String? {
-            if name.contains("DisplayP3") { return "Display P3" }
-            if name.contains("sRGB") { return "sRGB" }
-            if name.contains("AdobeRGB") { return "Adobe RGB" }
-            if name.contains("ROMMRGB") { return "ProPhoto RGB" }
+    init(video: VideoMetadata, displayName: String) {
+        self.sourceURL = video.url
+        self.displayName = displayName
+        self.payload = .video(video)
+        self.classification = video.classification
+        if let cg = video.previewImage {
+            self.thumbnailNSImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        } else {
+            self.thumbnailNSImage = NSImage(systemSymbolName: "film", accessibilityDescription: "Video") ?? NSImage()
         }
-        return "RGB"
+    }
+
+    var isVideo: Bool {
+        if case .video = payload { return true }
+        return false
+    }
+
+    var loadedImage: LoadedImage? {
+        if case .image(let img) = payload { return img }
+        return nil
+    }
+
+    var videoMetadata: VideoMetadata? {
+        if case .video(let meta) = payload { return meta }
+        return nil
+    }
+
+    var originalNSImage: NSImage {
+        thumbnailNSImage
+    }
+
+    var width: Int {
+        switch payload {
+        case .image(let img): return img.width
+        case .video(let vid): return vid.width
+        }
+    }
+
+    var height: Int {
+        switch payload {
+        case .image(let img): return img.height
+        case .video(let vid): return vid.height
+        }
+    }
+
+    var hasAlpha: Bool {
+        loadedImage?.hasAlpha ?? false
+    }
+
+    var isCompleted: Bool {
+        upscaledResult != nil || upscaledVideoURL != nil
+    }
+
+    var colorSpaceLabel: String {
+        switch payload {
+        case .video(let meta):
+            return meta.colorSpaceLabel
+        case .image(let loaded):
+            if let name = loaded.colorSpace.name as String? {
+                if name.contains("DisplayP3") { return "Display P3" }
+                if name.contains("sRGB") { return "sRGB" }
+                if name.contains("AdobeRGB") { return "Adobe RGB" }
+                if name.contains("ROMMRGB") { return "ProPhoto RGB" }
+            }
+            return "RGB"
+        }
+    }
+
+    func clearVideoFramePreview() {
+        videoPreviewOriginalNSImage = nil
+        videoPreviewUpscaledNSImage = nil
+        videoPreviewEngineLabel = nil
     }
 }
 
 /// Shared coordinator managing per-window DocumentState instances, native macOS multi-window/tabbing,
-/// and global preferences / CLI / Skill status.
+/// and global preferences / CLI / Skill / VideoToolbox status.
 @MainActor
 @Observable
 final class WindowCoordinator {
@@ -75,6 +154,9 @@ final class WindowCoordinator {
     // Shared settings & environment status
     var sharedConfig: UpsclrConfig
     var availableModels: [ModelDescriptor] = []
+    var videoCapabilities: VideoCapabilitiesStatus = VideoCapabilities.status()
+    var isDownloadingAppleSR: Bool = false
+    var appleSRDownloadProgress: Double = 0
     var cliStatus: CLIInstallStatus = CLIInstaller.cliStatus()
     var skillStatuses: [SkillInstallStatus] = SkillManager.allStatuses()
     var completionStatuses: [CompletionInstallStatus] = CLIInstaller.completionStatuses()
@@ -83,6 +165,7 @@ final class WindowCoordinator {
 
     let configStore = ConfigStore()
     private(set) var engine: UpscaleEngine
+    private(set) var videoEngine: VideoUpscaleEngine
 
     private init() {
         let cfg = configStore.load()
@@ -90,6 +173,7 @@ final class WindowCoordinator {
         let customDir = cfg.customModelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let registry = ModelRegistry(customModelsDirectory: customDir)
         self.engine = UpscaleEngine(registry: registry)
+        self.videoEngine = VideoUpscaleEngine(registry: registry)
         self.availableModels = registry.listModels()
     }
 
@@ -118,6 +202,7 @@ final class WindowCoordinator {
 
     func removeSession(for windowID: UUID) {
         sessions[windowID]?.cancelActiveTask()
+        sessions[windowID]?.videoPlayer.tearDown()
         sessions.removeValue(forKey: windowID)
         if activeWindowID == windowID {
             activeWindowID = sessions.keys.first
@@ -126,7 +211,6 @@ final class WindowCoordinator {
 
     func handleIncomingFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        // Reuse the active empty window if available, otherwise open a new native tab/window
         if let active = activeSession, active.items.isEmpty {
             active.openFiles(urls)
             return
@@ -163,6 +247,7 @@ final class WindowCoordinator {
             for session in sessions.values {
                 session.config = reset
                 session.explicitModelID = nil
+                session.videoScale = reset.scale
             }
             settingsMessage = "Restored default settings."
             settingsMessageIsError = false
@@ -178,10 +263,34 @@ final class WindowCoordinator {
         let customDir = loaded.customModelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let registry = ModelRegistry(customModelsDirectory: customDir)
         engine = UpscaleEngine(registry: registry)
+        videoEngine = VideoUpscaleEngine(registry: registry)
         availableModels = registry.listModels()
+        videoCapabilities = VideoCapabilities.status()
         cliStatus = CLIInstaller.cliStatus()
         skillStatuses = SkillManager.allStatuses()
         completionStatuses = CLIInstaller.completionStatuses()
+    }
+
+    func downloadAppleSRModel() {
+        guard !isDownloadingAppleSR else { return }
+        isDownloadingAppleSR = true
+        appleSRDownloadProgress = 0
+        Task {
+            do {
+                try await VideoCapabilities.downloadAppleSuperResolutionModel { pct in
+                    Task { @MainActor in
+                        self.appleSRDownloadProgress = pct
+                    }
+                }
+                videoCapabilities = VideoCapabilities.status()
+                settingsMessage = "Apple Temporal Super-Resolution model is ready."
+                settingsMessageIsError = false
+            } catch {
+                settingsMessage = error.localizedDescription
+                settingsMessageIsError = true
+            }
+            isDownloadingAppleSR = false
+        }
     }
 
     func installCLILink() {
@@ -260,6 +369,12 @@ final class DocumentState {
     var config: UpsclrConfig
     var explicitModelID: String? = nil
 
+    // Video-specific per-window options (allows 1x for frame-gen-only without invalidating image scale)
+    var videoScale: Int
+    var videoPreserveAudio: Bool = true
+    var isPreviewingVideoFrame: Bool = false
+    let videoPlayer = VideoPlaybackController()
+
     // Native inspector & viewport controls
     var isInspectorPresented: Bool = false
     var userManuallyToggledInspector: Bool = false
@@ -288,10 +403,27 @@ final class DocumentState {
         self.windowID = windowID
         self.coordinator = coordinator
         self.config = coordinator.sharedConfig
+        self.videoScale = coordinator.sharedConfig.scale
     }
 
     var availableModels: [ModelDescriptor] {
         coordinator.availableModels
+    }
+
+    var videoCapabilities: VideoCapabilitiesStatus {
+        coordinator.videoCapabilities
+    }
+
+    var isDownloadingAppleSR: Bool {
+        coordinator.isDownloadingAppleSR
+    }
+
+    var appleSRDownloadProgress: Double {
+        coordinator.appleSRDownloadProgress
+    }
+
+    func downloadAppleSRModel() {
+        coordinator.downloadAppleSRModel()
     }
 
     var selectedItem: UpscaleItem? {
@@ -302,13 +434,14 @@ final class DocumentState {
     }
 
     var completedCount: Int {
-        items.filter { $0.upscaledResult != nil }.count
+        items.filter(\.isCompleted).count
     }
 
     var windowTitle: String {
         if let item = selectedItem {
             if items.count > 1 {
-                return "\(item.displayName) (\(items.count) images)"
+                let noun = items.allSatisfy(\.isVideo) ? "videos" : (items.contains(where: \.isVideo) ? "items" : "images")
+                return "\(item.displayName) (\(items.count) \(noun))"
             }
             return item.displayName
         }
@@ -317,10 +450,25 @@ final class DocumentState {
 
     var windowSubtitle: String {
         guard let item = selectedItem else {
-            return "Offline Core ML Upscaler"
+            return "Offline Core ML & VideoToolbox Upscaler"
         }
         let target = predictedOutputSize(for: item)
-        return "\(String(item.loaded.width))×\(String(item.loaded.height)) → \(String(target.width))×\(String(target.height))"
+        if let meta = item.videoMetadata {
+            let srcFPS = formatCompactFPS(meta.nominalFPS)
+            let dstFPS = formatCompactFPS(config.videoFPS.resolvedTargetFPS(sourceFPS: meta.nominalFPS))
+            let fpsPart = config.videoFPS.requiresInterpolation(sourceFPS: meta.nominalFPS)
+                ? " · \(srcFPS) → \(dstFPS) fps"
+                : " · \(srcFPS) fps"
+            return "\(String(meta.width))×\(String(meta.height)) → \(String(target.width))×\(String(target.height))\(fpsPart)"
+        }
+        return "\(String(item.width))×\(String(item.height)) → \(String(target.width))×\(String(target.height))"
+    }
+
+    private func formatCompactFPS(_ fps: Double) -> String {
+        if abs(fps.rounded() - fps) < 0.05 {
+            return String(Int(fps.rounded()))
+        }
+        return String(format: "%.1f", fps)
     }
 
     func effectivePreset(for item: UpscaleItem?) -> UpscalePreset {
@@ -334,26 +482,73 @@ final class DocumentState {
         let customDir = config.customModelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let registry = ModelRegistry(customModelsDirectory: customDir)
         let preset = effectivePreset(for: item)
+        let reqScale = (item?.isVideo == true) ? max(2, videoScale) : config.scale
         return try? registry.resolveModel(
             preset: preset,
-            requestedScale: config.scale,
+            requestedScale: reqScale,
             explicitModelID: explicitModelID
         )
     }
 
+    func resolvedVideoEngineLabel(for item: UpscaleItem) -> String {
+        guard let meta = item.videoMetadata else { return "" }
+        if videoScale == 1 {
+            return "Original Resolution (Frame Gen Only)"
+        }
+        switch config.videoEngine {
+        case .apple:
+            if !videoCapabilities.appleSuperResolutionSupported {
+                return "Apple Temporal SR (Requires macOS 26+)"
+            }
+            if meta.width > 1920 || meta.height > 1080 {
+                return "Apple Temporal SR (Input > 1080p — switch to Core ML)"
+            }
+            return videoScale == 4 ? "Apple Temporal SR 4×" : "Apple Temporal SR 4× → 2× Lanczos"
+        case .coreml:
+            return activeModelLabel(for: item)
+        case .auto:
+            let preset = effectivePreset(for: item)
+            if explicitModelID != nil || preset == .art {
+                return activeModelLabel(for: item)
+            }
+            if videoCapabilities.appleSuperResolutionSupported && meta.width <= 1920 && meta.height <= 1080 {
+                return videoScale == 4 ? "Apple Temporal SR 4×" : "Apple Temporal SR 4× → 2× Lanczos"
+            }
+            return activeModelLabel(for: item)
+        }
+    }
+
     func activeModelLabel(for item: UpscaleItem?) -> String {
         guard let model = resolvedModel(for: item) else { return "No model installed" }
-        if model.scale != config.scale && explicitModelID == nil {
-            return "\(model.displayName) → \(config.scale)× Lanczos"
+        let desiredScale = (item?.isVideo == true) ? videoScale : config.scale
+        if model.scale != desiredScale && explicitModelID == nil {
+            return "\(model.displayName) → \(desiredScale)× Lanczos"
         }
         return model.displayName
     }
 
     func predictedOutputSize(for item: UpscaleItem) -> (width: Int, height: Int) {
-        if let explicitModelID, let m = availableModels.first(where: { $0.id == explicitModelID }) {
-            return (item.loaded.width * m.scale, item.loaded.height * m.scale)
+        if item.isVideo {
+            if let explicitModelID, let m = availableModels.first(where: { $0.id == explicitModelID }), videoScale != 1 {
+                return (evenDim(item.width * m.scale), evenDim(item.height * m.scale))
+            }
+            return (evenDim(item.width * videoScale), evenDim(item.height * videoScale))
         }
-        return (item.loaded.width * config.scale, item.loaded.height * config.scale)
+        if let explicitModelID, let m = availableModels.first(where: { $0.id == explicitModelID }) {
+            return (item.width * m.scale, item.height * m.scale)
+        }
+        return (item.width * config.scale, item.height * config.scale)
+    }
+
+    private func evenDim(_ v: Int) -> Int {
+        max(2, (v + 1) & ~1)
+    }
+
+    func canRunSelectedVideo() -> Bool {
+        guard let item = selectedItem, let meta = item.videoMetadata else { return true }
+        let hasSpatial = videoScale > 1
+        let hasFrameGen = config.videoFPS.requiresInterpolation(sourceFPS: meta.nominalFPS)
+        return hasSpatial || hasFrameGen
     }
 
     func persistConfig() {
@@ -364,6 +559,15 @@ final class DocumentState {
         userManuallyToggledInspector = true
         withAnimation(.easeInOut(duration: 0.2)) {
             isInspectorPresented.toggle()
+        }
+    }
+
+    func toggleVideoPlayPause() {
+        if let item = selectedItem, item.isVideo {
+            if !videoPlayer.isPlaying {
+                item.clearVideoFramePreview()
+            }
+            videoPlayer.togglePlayPause()
         }
     }
 
@@ -402,11 +606,8 @@ final class DocumentState {
     }
 
     func applyScrollPan(deltaX: CGFloat, deltaY: CGFloat) {
-        guard selectedItem != nil else { return }
-        if isFitMode {
-            // Only pan when zoomed beyond fit, or allow subtle offset when user drags
-            return
-        }
+        guard let item = selectedItem, !item.isVideo else { return }
+        if isFitMode { return }
         panOffset = CGSize(
             width: panOffset.width + deltaX,
             height: panOffset.height + deltaY
@@ -414,7 +615,7 @@ final class DocumentState {
     }
 
     func applyPinchMagnification(_ magnification: CGFloat) {
-        guard selectedItem != nil else { return }
+        guard let item = selectedItem, !item.isVideo else { return }
         let factor = Double(1.0 + magnification)
         if isFitMode {
             isFitMode = false
@@ -424,15 +625,15 @@ final class DocumentState {
         }
     }
 
-    // MARK: - Loading Images
+    // MARK: - Loading Images & Videos
 
     func presentOpenPanel() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = UpsclrInfo.supportedInputTypes
-        panel.message = "Choose images or folders to upscale offline"
+        panel.allowedContentTypes = UpsclrInfo.allSupportedInputTypes
+        panel.message = "Choose images, videos, or folders to upscale offline"
         if panel.runModal() == .OK {
             openFiles(panel.urls)
         }
@@ -440,7 +641,7 @@ final class DocumentState {
 
     func openFiles(_ urls: [URL]) {
         let fm = FileManager.default
-        var imageURLs: [URL] = []
+        var mediaURLs: [URL] = []
 
         for url in urls {
             var isDir: ObjCBool = false
@@ -452,36 +653,42 @@ final class DocumentState {
                     options: [.skipsHiddenFiles]
                 ) {
                     for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                        if UpsclrInfo.supportedExtensions.contains(entry.pathExtension.lowercased()) {
-                            imageURLs.append(entry)
+                        if UpsclrInfo.isSupportedMediaURL(entry) {
+                            mediaURLs.append(entry)
                         }
                     }
                 }
-            } else if UpsclrInfo.supportedExtensions.contains(url.pathExtension.lowercased()) {
-                imageURLs.append(url)
+            } else if UpsclrInfo.isSupportedMediaURL(url) {
+                mediaURLs.append(url)
             }
         }
 
-        guard !imageURLs.isEmpty else {
-            showToast("No supported image files found.", isError: true)
+        guard !mediaURLs.isEmpty else {
+            showToast("No supported image or video files found.", isError: true)
             return
         }
 
         let wasEmpty = items.isEmpty
         var firstAdded: UUID?
         var failures = 0
-        for url in imageURLs {
+        var pendingVideoURLs: [URL] = []
+
+        for url in mediaURLs {
             if let existing = items.first(where: { $0.sourceURL?.standardizedFileURL == url.standardizedFileURL }) {
                 if firstAdded == nil { firstAdded = existing.id }
                 continue
             }
-            do {
-                let loaded = try ImageIOHelper.load(from: url)
-                let item = UpscaleItem(loaded: loaded, displayName: url.lastPathComponent)
-                items.append(item)
-                if firstAdded == nil { firstAdded = item.id }
-            } catch {
-                failures += 1
+            if UpsclrInfo.isVideoURL(url) {
+                pendingVideoURLs.append(url)
+            } else {
+                do {
+                    let loaded = try ImageIOHelper.load(from: url)
+                    let item = UpscaleItem(loaded: loaded, displayName: url.lastPathComponent)
+                    items.append(item)
+                    if firstAdded == nil { firstAdded = item.id }
+                } catch {
+                    failures += 1
+                }
             }
         }
 
@@ -496,6 +703,38 @@ final class DocumentState {
                 }
             }
         }
+
+        if !pendingVideoURLs.isEmpty {
+            Task {
+                var videoFailures = 0
+                var firstVideoID: UUID?
+                for vURL in pendingVideoURLs {
+                    do {
+                        let meta = try await VideoProbe.inspect(url: vURL)
+                        let item = UpscaleItem(video: meta, displayName: vURL.lastPathComponent)
+                        items.append(item)
+                        if firstVideoID == nil { firstVideoID = item.id }
+                    } catch {
+                        videoFailures += 1
+                    }
+                }
+                if firstAdded == nil, let firstVideoID {
+                    selectedItemID = firstVideoID
+                    isFitMode = true
+                    zoomScale = 1.0
+                    panOffset = .zero
+                    if wasEmpty && !userManuallyToggledInspector {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isInspectorPresented = true
+                        }
+                    }
+                }
+                if videoFailures > 0 {
+                    showToast("Skipped \(videoFailures) unreadable video file(s).", isError: true)
+                }
+            }
+        }
+
         if failures > 0 {
             showToast("Skipped \(failures) unreadable file(s).", isError: true)
         }
@@ -528,19 +767,27 @@ final class DocumentState {
             }
             return
         }
-        showToast("Clipboard has no image.", isError: true)
+        showToast("Clipboard has no image or video.", isError: true)
     }
 
     func removeItem(_ item: UpscaleItem) {
         guard !isRunning else { return }
+        cleanupTempVideo(for: item)
         items.removeAll { $0.id == item.id }
         if selectedItemID == item.id {
             selectedItemID = items.first?.id
+            if selectedItem?.isVideo != true {
+                videoPlayer.tearDown()
+            }
         }
     }
 
     func clearAll() {
         guard !isRunning else { return }
+        for item in items {
+            cleanupTempVideo(for: item)
+        }
+        videoPlayer.tearDown()
         items.removeAll()
         selectedItemID = nil
         toastMessage = nil
@@ -548,6 +795,48 @@ final class DocumentState {
             withAnimation(.easeInOut(duration: 0.2)) {
                 isInspectorPresented = false
             }
+        }
+    }
+
+    private func cleanupTempVideo(for item: UpscaleItem) {
+        if let tmpURL = item.upscaledVideoURL, tmpURL.path.contains("upsclr-video-preview") {
+            try? FileManager.default.removeItem(at: tmpURL)
+        }
+    }
+
+    // MARK: - Single-Frame Video Preview
+
+    func previewCurrentVideoFrame() {
+        guard let item = selectedItem, let meta = item.videoMetadata, !isRunning, !isPreviewingVideoFrame else {
+            return
+        }
+        videoPlayer.pause()
+        isPreviewingVideoFrame = true
+        let timestamp = videoPlayer.currentTime
+        let opts = currentVideoOptions()
+        let vEngine = coordinator.videoEngine
+
+        Task {
+            do {
+                let preview = try await vEngine.previewFrame(
+                    inputURL: meta.url,
+                    atSeconds: timestamp,
+                    options: opts
+                )
+                item.videoPreviewOriginalNSImage = NSImage(
+                    cgImage: preview.original,
+                    size: NSSize(width: preview.original.width, height: preview.original.height)
+                )
+                item.videoPreviewUpscaledNSImage = NSImage(
+                    cgImage: preview.upscaled,
+                    size: NSSize(width: preview.upscaled.width, height: preview.upscaled.height)
+                )
+                item.videoPreviewEngineLabel = preview.engineLabel
+                compareMode = .split
+            } catch {
+                showToast("Preview failed: \(error.localizedDescription)", isError: true)
+            }
+            isPreviewingVideoFrame = false
         }
     }
 
@@ -572,12 +861,30 @@ final class DocumentState {
         }
     }
 
+    private func currentVideoOptions() -> VideoUpscaleOptions {
+        VideoUpscaleOptions(
+            preset: config.preset,
+            scale: videoScale,
+            modelID: explicitModelID,
+            targetSize: TargetSize(),
+            engine: config.videoEngine,
+            frameRateTarget: config.videoFPS,
+            codec: config.videoCodec,
+            quality: config.quality,
+            preserveAudio: videoPreserveAudio,
+            allowAppleModelDownload: true,
+            tileSize: config.tileSize,
+            tileOverlap: config.tileOverlap,
+            compute: config.compute
+        )
+    }
+
     private func runUpscale(for targets: [UpscaleItem]) {
         guard !isRunning else { return }
         persistConfig()
         isRunning = true
 
-        let options = UpscaleOptions(
+        let imageOptions = UpscaleOptions(
             preset: config.preset,
             scale: config.scale,
             modelID: explicitModelID,
@@ -589,30 +896,71 @@ final class DocumentState {
             compute: config.compute,
             preserveMetadata: config.preserveMetadata
         )
-        let currentEngine = coordinator.engine
+        let videoOptions = currentVideoOptions()
+        let currentImageEngine = coordinator.engine
+        let currentVideoEngine = coordinator.videoEngine
 
         activeTask = Task {
             for item in targets {
                 if Task.isCancelled { break }
                 selectedItemID = item.id
-                item.status = .running(stage: "Starting", fraction: 0.03)
+                item.status = .running(stage: "Starting", fraction: 0.02)
 
                 do {
-                    let result = try await currentEngine.upscale(
-                        loaded: item.loaded,
-                        options: options,
-                        onProgress: { progress in
-                            Task { @MainActor in
-                                item.status = .running(stage: progress.stage, fraction: progress.fraction)
+                    switch item.payload {
+                    case .image(let loaded):
+                        let result = try await currentImageEngine.upscale(
+                            loaded: loaded,
+                            options: imageOptions,
+                            onProgress: { progress in
+                                Task { @MainActor in
+                                    item.status = .running(stage: progress.stage, fraction: progress.fraction)
+                                }
                             }
-                        }
-                    )
-                    item.upscaledResult = result
-                    item.upscaledNSImage = NSImage(
-                        cgImage: result.image,
-                        size: NSSize(width: result.outputWidth, height: result.outputHeight)
-                    )
-                    item.status = .done(elapsed: result.elapsedSeconds, modelName: result.model.displayName)
+                        )
+                        item.upscaledResult = result
+                        item.upscaledNSImage = NSImage(
+                            cgImage: result.image,
+                            size: NSSize(width: result.outputWidth, height: result.outputHeight)
+                        )
+                        item.status = .done(elapsed: result.elapsedSeconds, modelName: result.model.displayName)
+
+                    case .video(let meta):
+                        videoPlayer.pause()
+                        cleanupTempVideo(for: item)
+                        let previewDir = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("upsclr-video-preview", isDirectory: true)
+                        try FileManager.default.createDirectory(at: previewDir, withIntermediateDirectories: true)
+                        let base = (item.displayName as NSString).deletingPathExtension
+                        let outURL = previewDir.appendingPathComponent("\(base)-\(UUID().uuidString).\(videoOptions.codec.fileExtension)")
+
+                        let summary = try await currentVideoEngine.upscaleVideo(
+                            inputURL: meta.url,
+                            outputURL: outURL,
+                            overwrite: true,
+                            options: videoOptions,
+                            onProgress: { progress in
+                                Task { @MainActor in
+                                    var label = progress.stage
+                                    if let pfps = progress.processingFPS, pfps > 0.05 {
+                                        label += String(format: " · %.1f fps", pfps)
+                                        if let eta = progress.etaSeconds, eta >= 1.0 {
+                                            label += String(format: " · %.0fs left", eta)
+                                        }
+                                    }
+                                    item.status = .running(stage: label, fraction: progress.fraction)
+                                }
+                            }
+                        )
+                        item.clearVideoFramePreview()
+                        item.videoResult = summary
+                        item.upscaledVideoURL = outURL
+                        let label = summary.frameGenUsed
+                            ? "\(summary.modelName) · \(Int(summary.outputFPS.rounded())) fps"
+                            : summary.modelName
+                        item.status = .done(elapsed: summary.elapsedSeconds, modelName: label)
+                        coordinator.videoCapabilities = VideoCapabilities.status()
+                    }
                 } catch is CancellationError {
                     item.status = .idle
                     break
@@ -629,7 +977,37 @@ final class DocumentState {
     // MARK: - Exporting
 
     func saveSelected() {
-        guard let item = selectedItem, let result = item.upscaledResult else { return }
+        guard let item = selectedItem else { return }
+
+        if let upscaledVideoURL = item.upscaledVideoURL, let summary = item.videoResult {
+            let codec = VideoCodec(rawValue: summary.codec) ?? config.videoCodec
+            let ext = codec.fileExtension
+            let base = (item.displayName as NSString).deletingPathExtension
+
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "\(base)\(config.outputSuffix).\(ext)"
+            panel.allowedContentTypes = [codec.utType]
+            if let srcDir = item.sourceURL?.deletingLastPathComponent() {
+                panel.directoryURL = srcDir
+            }
+
+            guard panel.runModal() == .OK, let dest = panel.url else { return }
+            do {
+                let fm = FileManager.default
+                if fm.fileExists(atPath: dest.path) {
+                    try fm.removeItem(at: dest)
+                }
+                try fm.copyItem(at: upscaledVideoURL, to: dest)
+                item.savedURL = dest
+                lastSavedURL = dest
+                showToast("Saved \(dest.lastPathComponent)", isError: false)
+            } catch {
+                showToast("Save failed: \(error.localizedDescription)", isError: true)
+            }
+            return
+        }
+
+        guard let result = item.upscaledResult else { return }
         let ext = result.resolvedFormat.fileExtension ?? "png"
         let base = (item.displayName as NSString).deletingPathExtension
 
@@ -661,7 +1039,7 @@ final class DocumentState {
     }
 
     func exportAll() {
-        let ready = items.filter { $0.upscaledResult != nil }
+        let ready = items.filter(\.isCompleted)
         guard !ready.isEmpty else { return }
 
         let panel = NSOpenPanel()
@@ -669,35 +1047,50 @@ final class DocumentState {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
-        panel.message = "Choose folder for \(ready.count) upscaled image(s)"
+        panel.message = "Choose folder for \(ready.count) processed item(s)"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
 
+        let fm = FileManager.default
         var exported = 0
         var lastURL: URL?
         for item in ready {
-            guard let result = item.upscaledResult else { continue }
-            let ext = result.resolvedFormat.fileExtension ?? "png"
             let base = (item.displayName as NSString).deletingPathExtension
-            let dest = folder.appendingPathComponent("\(base)\(config.outputSuffix).\(ext)")
-            do {
-                try ImageIOHelper.save(
-                    result.image,
-                    to: dest,
-                    format: result.resolvedFormat,
-                    quality: config.quality,
-                    originalMetadata: result.metadata,
-                    preserveMetadata: config.preserveMetadata
-                )
-                item.savedURL = dest
-                lastURL = dest
-                exported += 1
-            } catch {
-                showToast("Failed saving \(item.displayName): \(error.localizedDescription)", isError: true)
-                return
+            if let videoURL = item.upscaledVideoURL, let summary = item.videoResult {
+                let codec = VideoCodec(rawValue: summary.codec) ?? config.videoCodec
+                let dest = folder.appendingPathComponent("\(base)\(config.outputSuffix).\(codec.fileExtension)")
+                do {
+                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                    try fm.copyItem(at: videoURL, to: dest)
+                    item.savedURL = dest
+                    lastURL = dest
+                    exported += 1
+                } catch {
+                    showToast("Failed saving \(item.displayName): \(error.localizedDescription)", isError: true)
+                    return
+                }
+            } else if let result = item.upscaledResult {
+                let ext = result.resolvedFormat.fileExtension ?? "png"
+                let dest = folder.appendingPathComponent("\(base)\(config.outputSuffix).\(ext)")
+                do {
+                    try ImageIOHelper.save(
+                        result.image,
+                        to: dest,
+                        format: result.resolvedFormat,
+                        quality: config.quality,
+                        originalMetadata: result.metadata,
+                        preserveMetadata: config.preserveMetadata
+                    )
+                    item.savedURL = dest
+                    lastURL = dest
+                    exported += 1
+                } catch {
+                    showToast("Failed saving \(item.displayName): \(error.localizedDescription)", isError: true)
+                    return
+                }
             }
         }
         lastSavedURL = lastURL
-        showToast("Exported \(exported) image(s) to \(folder.lastPathComponent)", isError: false)
+        showToast("Exported \(exported) item(s) to \(folder.lastPathComponent)", isError: false)
     }
 
     func copySelectedToClipboard() {

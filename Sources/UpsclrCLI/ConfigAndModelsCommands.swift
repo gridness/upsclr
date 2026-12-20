@@ -2,11 +2,11 @@ import ArgumentParser
 import Foundation
 import UpsclrCore
 
-struct ModelsCommand: ParsableCommand {
+struct ModelsCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "models",
-        abstract: "Inspect bundled and custom Core ML upscaling models.",
-        subcommands: [List.self, Info.self, Dir.self],
+        abstract: "Inspect bundled Core ML models and Apple VideoToolbox video engines.",
+        subcommands: [List.self, Info.self, Dir.self, DownloadAppleSR.self],
         defaultSubcommand: List.self
     )
 
@@ -29,24 +29,53 @@ struct ModelsCommand: ParsableCommand {
 
             if models.isEmpty {
                 print("No models found. Run 'just models' in the repo or add .mlmodelc files to \(registry.customModelsDirectory.path)")
-                return
+            } else {
+                let header = pad("ID", 15) + pad("PRESET", 11) + pad("SCALE", 7) + pad("ARCH", 12) + pad("SIZE", 9) + "NAME"
+                print(header)
+                print(String(repeating: "-", count: 78))
+                for m in models {
+                    let sizeMB = String(format: "%.1f MB", Double(m.sizeBytes) / 1_048_576.0)
+                    let tag = m.isCustom ? " [custom]" : ""
+                    print(
+                        pad(m.id, 15)
+                            + pad(m.preset.rawValue, 11)
+                            + pad("\(m.scale)x", 7)
+                            + pad(m.architecture, 12)
+                            + pad(sizeMB, 9)
+                            + m.displayName + tag
+                    )
+                }
             }
 
-            let header = pad("ID", 15) + pad("PRESET", 11) + pad("SCALE", 7) + pad("ARCH", 12) + pad("SIZE", 9) + "NAME"
-            print(header)
-            print(String(repeating: "-", count: 78))
-            for m in models {
-                let sizeMB = String(format: "%.1f MB", Double(m.sizeBytes) / 1_048_576.0)
-                let tag = m.isCustom ? " [custom]" : ""
-                print(
-                    pad(m.id, 15)
-                        + pad(m.preset.rawValue, 11)
-                        + pad("\(m.scale)x", 7)
-                        + pad(m.architecture, 12)
-                        + pad(sizeMB, 9)
-                        + m.displayName + tag
-                )
+            let videoCaps = VideoCapabilities.status()
+            print("\nVideoToolbox System Engines:")
+            print("  apple-vt-sr-4x      Temporal Video SR (<=1080p) : \(videoCaps.appleSuperResolutionModelState.displayName)")
+            print("  apple-vt-frc        Frame Rate Conversion (<=8K): \(videoCaps.frameRateConversionSupported ? "Ready" : "Unsupported")")
+            if videoCaps.appleSuperResolutionSupported && videoCaps.appleSuperResolutionModelState == .downloadRequired {
+                print("  Tip: run 'upsclr models download-apple-sr' to pre-download Apple Temporal SR for offline use.")
             }
+        }
+    }
+
+    struct DownloadAppleSR: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "download-apple-sr",
+            abstract: "Pre-download Apple's macOS Temporal Super-Resolution video model for offline use."
+        )
+
+        mutating func run() async throws {
+            let before = VideoCapabilities.status()
+            if before.appleSuperResolutionModelState == .ready {
+                print("Apple Temporal Super-Resolution model is already downloaded and ready.")
+                return
+            }
+            fputs("Downloading Apple Temporal Super-Resolution model...\n", stderr)
+            try await VideoCapabilities.downloadAppleSuperResolutionModel { pct in
+                fputs(String(format: "\rProgress: %.0f%%   ", pct * 100), stderr)
+                fflush(stderr)
+            }
+            fputs("\rProgress: 100%   \n", stderr)
+            print("Apple Temporal Super-Resolution model is ready.")
         }
     }
 

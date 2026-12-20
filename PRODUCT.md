@@ -12,11 +12,11 @@ Solo Mac power user on Apple Silicon (M4, macOS 27) and local AI agents running 
 
 ## Product Purpose
 
-Upscale photos, illustrations, anime, icons, and web graphics completely offline on Apple Silicon without artifacts, cloud uploads, or slow Python runtimes. Success means opening or dropping an image, getting the right neural model selected automatically, confirming crisp artifact-free detail with zero friction, and exporting or copying in one click.
+Upscale photos, illustrations, anime, icons, web graphics, and videos (with optional optical-flow frame generation) completely offline on Apple Silicon without artifacts, cloud uploads, or slow Python runtimes. Success means opening or dropping an image or video, getting the right neural engine selected automatically, confirming crisp artifact-free detail with zero friction, and exporting or copying in one click.
 
 ## Positioning
 
-Native 32 MB Apple Silicon macOS app with five pre-compiled FP16 Core ML models, an embedded `upsclr` CLI, shell completions, and an installable agent `SKILL.md` sharing one Core ML engine and one config file at `~/.config/upsclr/config.json`.
+Native ~32 MB Apple Silicon macOS app with five pre-compiled FP16 Core ML models, Apple VideoToolbox Temporal Super-Resolution and Frame Rate Conversion integration, an embedded `upsclr` CLI, shell completions, and an installable agent `SKILL.md` sharing one engine and one config file at `~/.config/upsclr/config.json`.
 
 ## Operating Context
 
