@@ -202,7 +202,10 @@ jobs:
 
   update-cask:
     needs: build-and-publish
-    if: github.repository == 'gridness/upsclr'
+    if: >-
+      always() &&
+      needs.build-and-publish.result == 'success' &&
+      github.repository == 'gridness/upsclr'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
