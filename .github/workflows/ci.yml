@@ -31,13 +31,19 @@ jobs:
         if: steps.models-cache.outputs.cache-hit != 'true'
         run: |
           uv run --python 3.12 scripts/convert_models.py
-          swift build --product compile-model
-          BIN_DIR="$(swift build --show-bin-path)"
           mkdir -p Resources/Models
-          for pkg in build/mlpackages/*.mlpackage; do
-            name="$(basename "$pkg" .mlpackage)"
-            "$BIN_DIR/compile-model" "$pkg" "Resources/Models/${name}.mlmodelc"
-          done
+          if xcrun --find coremlcompiler >/dev/null 2>&1; then
+            for pkg in build/mlpackages/*.mlpackage; do
+              xcrun coremlcompiler compile "$pkg" Resources/Models/
+            done
+          else
+            swift build --product compile-model
+            BIN_DIR="$(swift build --show-bin-path)"
+            for pkg in build/mlpackages/*.mlpackage; do
+              name="$(basename "$pkg" .mlpackage)"
+              "$BIN_DIR/compile-model" "$pkg" "Resources/Models/${name}.mlmodelc"
+            done
+          fi
 
       - name: Run Swift tests
         run: swift test
