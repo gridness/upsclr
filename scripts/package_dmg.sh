@@ -31,7 +31,6 @@ hdiutil create \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \
-    -imagekey zlib-level=9 \
     "${DMG_PATH}" >/dev/null
 
 SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"

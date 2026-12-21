@@ -2,23 +2,37 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "CHANGELOG.md"
+      - "DESIGN.md"
+      - "PRODUCT.md"
+      - "LICENSE"
+      - ".impeccable/**"
   push:
     branches:
       - main
+    paths-ignore:
+      - "CHANGELOG.md"
+      - "DESIGN.md"
+      - "PRODUCT.md"
+      - "LICENSE"
+      - ".impeccable/**"
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-and-test:
     runs-on: macos-26
     timeout-minutes: 25
+    env:
+      BUILD_CONFIG: ${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
     steps:
       - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
 
       - name: Restore Core ML models cache
         id: models-cache
@@ -26,6 +40,26 @@ jobs:
         with:
           path: Resources/Models/*.mlmodelc
           key: upsclr-models-macos26-${{ hashFiles('scripts/convert_models.py') }}
+
+      - name: Set up uv
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Get Swift version
+        id: swift-version
+        run: echo "hash=$(swift --version | shasum -a 256 | awk '{print $1}' | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          restore-keys: |
+            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-release-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-debug-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
       - name: Convert and compile Core ML models
         if: steps.models-cache.outputs.cache-hit != 'true'
@@ -37,7 +71,7 @@ jobs:
               xcrun coremlcompiler compile "$pkg" Resources/Models/
             done
           else
-            swift build --product compile-model
+            swift build --product compile-model --disable-index-store
             BIN_DIR="$(swift build --show-bin-path)"
             for pkg in build/mlpackages/*.mlpackage; do
               name="$(basename "$pkg" .mlpackage)"
@@ -46,11 +80,11 @@ jobs:
           fi
 
       - name: Run Swift tests
-        run: swift test
+        run: swift test --disable-index-store
 
       - name: Build and verify app bundle
         run: |
-          bash scripts/bundle_app.sh
+          UPSCLR_BUILD_CONFIG="${BUILD_CONFIG}" bash scripts/bundle_app.sh
           APP="dist/Upsclr.app"
           CLI="${APP}/Contents/MacOS/upsclr"
 

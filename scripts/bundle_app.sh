@@ -11,14 +11,19 @@ MACOS_DIR="${CONTENTS}/MacOS"
 FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
+BUILD_CONFIG="${UPSCLR_BUILD_CONFIG:-release}"
+if [[ "${BUILD_CONFIG}" != "release" && "${BUILD_CONFIG}" != "debug" ]]; then
+    echo "Error: UPSCLR_BUILD_CONFIG must be 'release' or 'debug', got '${BUILD_CONFIG}'." >&2
+    exit 1
+fi
+
 echo "==> Validating Resources/Info.plist..."
 plutil -lint Resources/Info.plist >/dev/null
 
-echo "==> Building release binaries (UpsclrApp + upsclr CLI)..."
-swift build -c release --product UpsclrApp
-swift build -c release --product upsclr
+echo "==> Building ${BUILD_CONFIG} binaries (UpsclrApp + upsclr CLI)..."
+swift build -c "${BUILD_CONFIG}" --disable-index-store
 
-BIN_DIR="$(swift build -c release --show-bin-path)"
+BIN_DIR="$(swift build -c "${BUILD_CONFIG}" --show-bin-path)"
 GUI_BIN="${BIN_DIR}/UpsclrApp"
 CLI_BIN="${BIN_DIR}/upsclr"
 
