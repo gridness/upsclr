@@ -83,8 +83,16 @@ install-skill target="agents":
         "./{{app_bundle}}/Contents/MacOS/upsclr" skill install --target "{{target}}" --force; \
     fi
 
-# Full local install: app + CLI link + shell completions + agent skill
-install: install-app install-cli install-completions install-skill
+# Install native Finder Quick Actions into ~/Library/Services
+install-quick-actions:
+    if [[ -x "{{installed_app}}/Contents/MacOS/upsclr" ]]; then \
+        "{{installed_app}}/Contents/MacOS/upsclr" quick-actions install; \
+    else \
+        "./{{app_bundle}}/Contents/MacOS/upsclr" quick-actions install; \
+    fi
+
+# Full local install: app + CLI link + shell completions + Finder Quick Actions + agent skill
+install: install-app install-cli install-completions install-quick-actions install-skill
 
 # Clean build artifacts (keeps cached weights and compiled models)
 clean:

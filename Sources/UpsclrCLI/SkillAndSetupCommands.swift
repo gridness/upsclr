@@ -255,6 +255,7 @@ struct InfoCommand: ParsableCommand {
         let cli: CLIInstallStatus
         let skills: [SkillInstallStatus]
         let completions: [CompletionInstallStatus]
+        let quickActions: [QuickActionInstallStatus]
     }
 
     mutating func run() throws {
@@ -274,7 +275,8 @@ struct InfoCommand: ParsableCommand {
             video: videoCaps,
             cli: CLIInstaller.cliStatus(),
             skills: SkillManager.allStatuses(),
-            completions: CLIInstaller.completionStatuses()
+            completions: CLIInstaller.completionStatuses(),
+            quickActions: QuickActionManager.allStatuses()
         )
 
         if json {
@@ -290,6 +292,8 @@ struct InfoCommand: ParsableCommand {
         print("Video SR:    Apple Temporal SR (\(videoCaps.appleSuperResolutionModelState.displayName)), Core ML (Ready)")
         print("Frame Gen:   VideoToolbox FRC (\(videoCaps.frameRateConversionSupported ? "Ready, up to 8K" : "Unsupported"))")
         print("CLI link:    \(payload.cli.installed ? payload.cli.linkPath : "not linked (\(payload.cli.linkPath))")")
+        let installedQA = payload.quickActions.filter(\.installed).map(\.displayName)
+        print("Finder QA:   \(installedQA.isEmpty ? "none installed (run: upsclr quick-actions install)" : installedQA.joined(separator: ", "))")
         let installedSkills = payload.skills.filter(\.installed).map(\.target)
         print("Skills:      \(installedSkills.isEmpty ? "none installed (run: upsclr skill install)" : installedSkills.joined(separator: ", "))")
         let installedComp = payload.completions.filter(\.installed).map(\.shell)

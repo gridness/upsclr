@@ -139,8 +139,14 @@ final class UpscaleItem: Identifiable {
     }
 }
 
+struct PendingFileBatch {
+    let urls: [URL]
+    let preferredVideoScale: Int?
+    let autoStart: Bool
+}
+
 /// Shared coordinator managing per-window DocumentState instances, native macOS multi-window/tabbing,
-/// and global preferences / CLI / Skill / VideoToolbox status.
+/// and global preferences / CLI / Skill / Quick Actions / VideoToolbox status.
 @MainActor
 @Observable
 final class WindowCoordinator {
@@ -148,8 +154,14 @@ final class WindowCoordinator {
 
     var sessions: [UUID: DocumentState] = [:]
     var activeWindowID: UUID?
-    var pendingFileBatches: [[URL]] = []
+    var pendingFileBatches: [PendingFileBatch] = []
     var openNewWindowAction: (() -> Void)?
+
+    // Quick Action floating panel & cold-launch window management
+    let quickActionPanelController = QuickActionPanelController()
+    let appLaunchDate = Date()
+    var suppressInitialEmptyWorkspaceWindow: Bool = false
+    private var workspaceWindows: [UUID: NSWindow] = [:]
 
     // Shared settings & environment status
     var sharedConfig: UpsclrConfig
@@ -160,6 +172,7 @@ final class WindowCoordinator {
     var cliStatus: CLIInstallStatus = CLIInstaller.cliStatus()
     var skillStatuses: [SkillInstallStatus] = SkillManager.allStatuses()
     var completionStatuses: [CompletionInstallStatus] = CLIInstaller.completionStatuses()
+    var quickActionStatuses: [QuickActionInstallStatus] = QuickActionManager.allStatuses()
     var settingsMessage: String?
     var settingsMessageIsError: Bool = false
 
@@ -195,38 +208,174 @@ final class WindowCoordinator {
         }
         if !pendingFileBatches.isEmpty {
             let batch = pendingFileBatches.removeFirst()
-            created.openFiles(batch)
+            applyFileBatch(batch, to: created)
         }
         return created
+    }
+
+    func registerWorkspaceWindow(_ window: NSWindow, for windowID: UUID) {
+        workspaceWindows[windowID] = window
+        if suppressInitialEmptyWorkspaceWindow,
+           Date().timeIntervalSince(appLaunchDate) < 4.0,
+           pendingFileBatches.isEmpty,
+           sessions[windowID]?.items.isEmpty == true
+        {
+            suppressInitialEmptyWorkspaceWindow = false
+            window.orderOut(nil)
+            window.close()
+        }
     }
 
     func removeSession(for windowID: UUID) {
         sessions[windowID]?.cancelActiveTask()
         sessions[windowID]?.videoPlayer.tearDown()
         sessions.removeValue(forKey: windowID)
+        workspaceWindows.removeValue(forKey: windowID)
         if activeWindowID == windowID {
             activeWindowID = sessions.keys.first
         }
     }
 
-    func handleIncomingFiles(_ urls: [URL]) {
+    func handleIncomingURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        var fileURLs: [URL] = []
+
+        for url in urls {
+            if let requestID = QuickActionManager.parseQuickActionRequestID(from: url) {
+                if let request = QuickActionManager.loadRequest(id: requestID, consume: true) {
+                    handleQuickAction(request)
+                }
+            } else if url.isFileURL {
+                fileURLs.append(url)
+            }
+        }
+
+        if !fileURLs.isEmpty {
+            handleIncomingFiles(fileURLs)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func handleQuickAction(_ request: QuickActionRequest) {
+        // Sync latest config in case CLI modified defaults before click
+        sharedConfig = configStore.load()
+
+        let effectiveBehavior: QuickActionBehavior = request.instant ? .instant : sharedConfig.quickActionBehavior
+
+        if effectiveBehavior == .app {
+            suppressInitialEmptyWorkspaceWindow = false
+            openFilesInWorkspace(
+                request.fileURLs,
+                preferredVideoScale: request.action == .frameGen ? 1 : nil,
+                autoStart: true
+            )
+            return
+        }
+
+        // If cold-launched purely for a Quick Action, close any untouched empty workspace window
+        // so only the compact Quick Sheet appears over Finder.
+        if Date().timeIntervalSince(appLaunchDate) < 3.0 && pendingFileBatches.isEmpty {
+            let hasPopulatedWorkspace = sessions.values.contains { !$0.items.isEmpty }
+            if !hasPopulatedWorkspace {
+                if workspaceWindows.isEmpty {
+                    suppressInitialEmptyWorkspaceWindow = true
+                } else {
+                    for (id, win) in workspaceWindows where sessions[id]?.items.isEmpty == true {
+                        win.orderOut(nil)
+                        win.close()
+                    }
+                    suppressInitialEmptyWorkspaceWindow = false
+                }
+            }
+        }
+
+        let noWorkspacesOpen = sessions.isEmpty
+        quickActionPanelController.present(
+            request: request,
+            coordinator: self,
+            autoRun: effectiveBehavior == .instant,
+            returnFocusToFinderOnClose: noWorkspacesOpen
+        )
+    }
+
+    func handleIncomingFiles(_ urls: [URL]) {
+        openFilesInWorkspace(urls, preferredVideoScale: nil, autoStart: false)
+    }
+
+    func openFilesInWorkspace(
+        _ urls: [URL],
+        preferredVideoScale: Int?,
+        autoStart: Bool
+    ) {
+        guard !urls.isEmpty else { return }
+        suppressInitialEmptyWorkspaceWindow = false
+        let batch = PendingFileBatch(urls: urls, preferredVideoScale: preferredVideoScale, autoStart: autoStart)
+
         if let active = activeSession, active.items.isEmpty {
-            active.openFiles(urls)
+            applyFileBatch(batch, to: active)
+            bringWorkspaceWindowToFront(active.windowID)
             return
         }
         if let empty = sessions.values.first(where: { $0.items.isEmpty }) {
-            empty.openFiles(urls)
+            applyFileBatch(batch, to: empty)
             activeWindowID = empty.windowID
+            bringWorkspaceWindowToFront(empty.windowID)
             return
         }
-        if let opener = openNewWindowAction {
-            pendingFileBatches.append(urls)
-            opener()
-        } else if let active = activeSession {
-            active.openFiles(urls)
+
+        pendingFileBatches.append(batch)
+        openNewWorkspaceWindow()
+    }
+
+    private func applyFileBatch(_ batch: PendingFileBatch, to session: DocumentState) {
+        session.config = sharedConfig
+        if let preferredVideoScale = batch.preferredVideoScale {
+            session.videoScale = preferredVideoScale
+            if preferredVideoScale == 1 && session.config.videoFPS == .source {
+                session.config.videoFPS = .fixed(60)
+            }
         } else {
-            pendingFileBatches.append(urls)
+            session.videoScale = sharedConfig.scale
+        }
+        session.openFiles(batch.urls, autoStart: batch.autoStart)
+    }
+
+    private func bringWorkspaceWindowToFront(_ windowID: UUID) {
+        if let win = workspaceWindows[windowID] {
+            win.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openNewWorkspaceWindow() {
+        suppressInitialEmptyWorkspaceWindow = false
+        let existingCount = sessions.count
+        if let opener = openNewWindowAction {
+            opener()
+        }
+        // Fallback: if no SwiftUI view was mounted when opener was called, trigger File -> New Window
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.sessions.count == existingCount {
+                self.triggerNewWindowMenuItem()
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func triggerNewWindowMenuItem() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        for topItem in mainMenu.items {
+            guard let submenu = topItem.submenu else { continue }
+            for item in submenu.items {
+                if item.keyEquivalent.lowercased() == "n",
+                   item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]) == [.command],
+                   let action = item.action
+                {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                    return
+                }
+            }
         }
     }
 
@@ -269,6 +418,43 @@ final class WindowCoordinator {
         cliStatus = CLIInstaller.cliStatus()
         skillStatuses = SkillManager.allStatuses()
         completionStatuses = CLIInstaller.completionStatuses()
+        quickActionStatuses = QuickActionManager.allStatuses()
+    }
+
+    func installQuickActions() {
+        do {
+            let installed = try QuickActionManager.install()
+            quickActionStatuses = QuickActionManager.allStatuses()
+            settingsMessage = "Installed \(installed.count) Finder Quick Actions in ~/Library/Services."
+            settingsMessageIsError = false
+        } catch {
+            settingsMessage = error.localizedDescription
+            settingsMessageIsError = true
+        }
+    }
+
+    func uninstallQuickActions() {
+        do {
+            _ = try QuickActionManager.uninstall()
+            quickActionStatuses = QuickActionManager.allStatuses()
+            settingsMessage = "Removed Upsclr Finder Quick Actions."
+            settingsMessageIsError = false
+        } catch {
+            settingsMessage = error.localizedDescription
+            settingsMessageIsError = true
+        }
+    }
+
+    func openFinderExtensionsSettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+            "x-apple.systempreferences:com.apple.ExtensionsPreferences",
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
     }
 
     func downloadAppleSRModel() {
@@ -639,7 +825,7 @@ final class DocumentState {
         }
     }
 
-    func openFiles(_ urls: [URL]) {
+    func openFiles(_ urls: [URL], autoStart: Bool = false) {
         let fm = FileManager.default
         var mediaURLs: [URL] = []
 
@@ -732,7 +918,12 @@ final class DocumentState {
                 if videoFailures > 0 {
                     showToast("Skipped \(videoFailures) unreadable video file(s).", isError: true)
                 }
+                if autoStart && !items.isEmpty && !isRunning {
+                    upscaleAll()
+                }
             }
+        } else if autoStart && !items.isEmpty && !isRunning {
+            upscaleAll()
         }
 
         if failures > 0 {

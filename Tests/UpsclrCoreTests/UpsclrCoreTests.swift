@@ -712,4 +712,111 @@ struct UpsclrCoreTests {
             throw UpsclrError.videoError("Failed to synthesize test video: \(writer.error?.localizedDescription ?? "unknown")")
         }
     }
+
+    @Test("QuickActionManager installs, validates plists/icons, and uninstalls Finder workflows")
+    func quickActionInstallLifecycle() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("upsclr-qa-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let fakeApp = URL(fileURLWithPath: "/Applications/Upsclr.app")
+
+        let before = QuickActionManager.allStatuses(in: tmpDir, appBundleURL: fakeApp)
+        #expect(before.count == 2)
+        #expect(before.allSatisfy { !$0.installed })
+
+        let installed = try QuickActionManager.install(
+            in: tmpDir,
+            appBundleURL: fakeApp,
+            refreshServices: false
+        )
+        #expect(installed.count == 2)
+
+        let after = QuickActionManager.allStatuses(in: tmpDir, appBundleURL: fakeApp)
+        #expect(after.allSatisfy { $0.installed && $0.upToDate })
+
+        // Validate Info.plist & document.wflow structure for both workflows
+        for kind in QuickActionKind.allCases {
+            let wf = QuickActionManager.workflowURL(for: kind, in: tmpDir)
+            let infoData = try Data(contentsOf: wf.appendingPathComponent("Contents/Info.plist"))
+            let infoObj = try PropertyListSerialization.propertyList(from: infoData, format: nil) as? [String: Any]
+            let services = infoObj?["NSServices"] as? [[String: Any]]
+            #expect(services?.count == 1)
+            let sendTypes = services?.first?["NSSendFileTypes"] as? [String] ?? []
+            if kind == .upscale {
+                #expect(sendTypes.contains("public.png"))
+                #expect(sendTypes.contains("public.mpeg-4"))
+            } else {
+                #expect(!sendTypes.contains("public.png"))
+                #expect(sendTypes.contains("public.mpeg-4"))
+                #expect(sendTypes.contains("com.apple.quicktime-movie"))
+            }
+
+            let wflowData = try Data(contentsOf: wf.appendingPathComponent("Contents/document.wflow"))
+            let wflowObj = try PropertyListSerialization.propertyList(from: wflowData, format: nil) as? [String: Any]
+            #expect(wflowObj?["workflowMetaData"] != nil)
+
+            let icon1x = wf.appendingPathComponent("Contents/Resources/\(kind.iconName).png")
+            let icon2x = wf.appendingPathComponent("Contents/Resources/\(kind.iconName)@2x.png")
+            #expect(FileManager.default.fileExists(atPath: icon1x.path))
+            #expect(FileManager.default.fileExists(atPath: icon2x.path))
+        }
+
+        let removed = try QuickActionManager.uninstall(in: tmpDir, refreshServices: false)
+        #expect(removed[.upscale] == true)
+        #expect(removed[.frameGen] == true)
+        #expect(QuickActionManager.allStatuses(in: tmpDir, appBundleURL: fakeApp).allSatisfy { !$0.installed })
+    }
+
+    @Test("QuickActionManager request handoff, URL parsing, and collision-safe naming")
+    func quickActionRequestAndNaming() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("upsclr-qa-req-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let req = QuickActionRequest(
+            action: .frameGen,
+            filePaths: ["/tmp/clip.mp4"],
+            instant: true
+        )
+        try QuickActionManager.saveRequest(req, in: tmpDir)
+
+        let triggerURL = QuickActionManager.quickActionTriggerURL(requestID: req.id)
+        #expect(QuickActionManager.parseQuickActionRequestID(from: triggerURL) == req.id)
+        #expect(QuickActionManager.parseQuickActionRequestID(from: URL(string: "upsclr://quick-action?id=../evil")!) == nil)
+
+        let loaded = QuickActionManager.loadRequest(id: req.id, in: tmpDir, consume: true)
+        #expect(loaded?.id == req.id)
+        #expect(loaded?.action == .frameGen)
+        #expect(loaded?.instant == true)
+        #expect(loaded?.filePaths == ["/tmp/clip.mp4"])
+        #expect(QuickActionManager.loadRequest(id: req.id, in: tmpDir, consume: true) == nil)
+
+        // Collision-safe output naming
+        let src = tmpDir.appendingPathComponent("photo.jpg")
+        let first = QuickActionManager.uniqueOutputURL(for: src, suffix: "_upscaled", fileExtension: "jpg")
+        #expect(first.lastPathComponent == "photo_upscaled.jpg")
+        FileManager.default.createFile(atPath: first.path, contents: Data())
+
+        let second = QuickActionManager.uniqueOutputURL(for: src, suffix: "_upscaled", fileExtension: "jpg")
+        #expect(second.lastPathComponent == "photo_upscaled 2.jpg")
+        FileManager.default.createFile(atPath: second.path, contents: Data())
+
+        let third = QuickActionManager.uniqueOutputURL(for: src, suffix: "_upscaled", fileExtension: "jpg")
+        #expect(third.lastPathComponent == "photo_upscaled 3.jpg")
+
+        // Video suffix for frame-gen-only vs spatial upscale
+        #expect(QuickActionManager.outputSuffixForVideo(baseSuffix: "_upscaled", scale: 1, targetFPS: .fixed(60), sourceFPS: 30) == "_60fps")
+        #expect(QuickActionManager.outputSuffixForVideo(baseSuffix: "_upscaled", scale: 2, targetFPS: .fixed(60), sourceFPS: 30) == "_upscaled")
+
+        // Config quick-action key validation
+        var cfg = UpsclrConfig.default
+        try cfg.set(value: "instant", for: .quickAction)
+        #expect(cfg.quickActionBehavior == .instant)
+        try cfg.set(value: "app", for: .quickAction)
+        #expect(cfg.quickActionBehavior == .app)
+        #expect(throws: UpsclrError.self) {
+            try cfg.set(value: "invalid", for: .quickAction)
+        }
+    }
 }

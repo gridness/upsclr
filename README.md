@@ -7,6 +7,7 @@ Ships with:
 - **Upsclr.app.** SwiftUI macOS app with drag-and-drop for images and videos, split before/after loupe, synced before/after video compare, single-frame preview, batch queue, and settings.
 - **Built-in `upsclr` CLI.** Embedded at `Upsclr.app/Contents/MacOS/upsclr`, sharing the same Core ML + VideoToolbox engines and `~/.config/upsclr/config.json`.
 - **Video upscaling + frame generation.** Dual-engine video pipeline (`auto` picks Apple Temporal SR on macOS 26+ for live-action <= 1080p, or Upsclr Core ML models for art/anime, >1080p, macOS 15, and strict offline use) plus VideoToolbox Frame Rate Conversion (2x, 4x, 60/120 fps up to 8K) with scene-cut protection and lossless audio passthrough.
+- **Native Finder Quick Actions.** `Upscale with Upsclr` (images and videos) and `Frame Gen with Upsclr` (videos only) in the Finder Preview pane, Quick Look, and right-click Quick Actions menu. Opens a compact Quick Sheet (or Option-click for instant run) with live Finder file progress and non-overwriting output next to the source file.
 - **Shell autocompletions.** Zsh, bash, and fish via `upsclr completions install`.
 - **Agent skill.** Installable `SKILL.md` via `upsclr skill install` so AI agents can run and configure Upsclr.
 
@@ -67,10 +68,11 @@ Run directly from the built app bundle before installing globally:
 ## Optional global install
 
 ```sh
-just install-app          # Copy dist/Upsclr.app to /Applications/Upsclr.app
-just install-cli          # Symlink upsclr to ~/.local/bin/upsclr
-just install-completions  # Install zsh/bash/fish completions
-just install-skill        # Install SKILL.md to ~/.agents/skills/upsclr/SKILL.md
+just install-app            # Copy dist/Upsclr.app to /Applications/Upsclr.app
+just install-cli            # Symlink upsclr to ~/.local/bin/upsclr
+just install-completions    # Install zsh/bash/fish completions
+just install-quick-actions  # Install Finder Quick Actions into ~/Library/Services
+just install-skill          # Install SKILL.md to ~/.agents/skills/upsclr/SKILL.md
 ```
 
-Or run `just install` for all four. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for model licenses and attributions.
+Or run `just install` for all five. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for model licenses and attributions.

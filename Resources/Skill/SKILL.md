@@ -71,7 +71,8 @@ upsclr config set format png
 upsclr config set video-engine auto
 upsclr config set video-fps 2x
 upsclr config set video-codec hevc
+upsclr config set quick-action sheet
 upsclr config reset
 ```
 
-Run `upsclr models list --json` to inspect bundled and custom Core ML models, or `upsclr info --json` to check version, hardware, VideoToolbox capabilities, and install paths.
+Manage native Finder Quick Actions with `upsclr quick-actions install | status | uninstall`. Run `upsclr models list --json` to inspect bundled and custom Core ML models, or `upsclr info --json` to check version, hardware, VideoToolbox capabilities, and install paths.

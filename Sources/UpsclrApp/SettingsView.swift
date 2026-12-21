@@ -14,10 +14,10 @@ struct SettingsView: View {
             modelsTab
                 .tabItem { Label("Models", systemImage: "cpu") }
 
-            cliAndSkillTab
-                .tabItem { Label("CLI & Skill", systemImage: "terminal") }
+            integrationsTab
+                .tabItem { Label("Integrations", systemImage: "puzzlepiece.extension") }
         }
-        .frame(width: 560, height: 460)
+        .frame(width: 560, height: 500)
         .safeAreaInset(edge: .bottom) {
             if let message = coordinator.settingsMessage {
                 HStack(spacing: 8) {
@@ -113,6 +113,17 @@ struct SettingsView: View {
                     }
                 }
                 .onChange(of: coordinator.sharedConfig.videoCodec) { _, _ in
+                    coordinator.saveSharedConfig(coordinator.sharedConfig)
+                }
+            }
+
+            Section("Finder Quick Actions") {
+                Picker("When Clicked in Finder", selection: $coordinator.sharedConfig.quickActionBehavior) {
+                    ForEach(QuickActionBehavior.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: coordinator.sharedConfig.quickActionBehavior) { _, _ in
                     coordinator.saveSharedConfig(coordinator.sharedConfig)
                 }
             }
@@ -233,8 +244,54 @@ struct SettingsView: View {
         .padding(16)
     }
 
-    private var cliAndSkillTab: some View {
-        Form {
+    private var integrationsTab: some View {
+        let allQAInstalled = !coordinator.quickActionStatuses.isEmpty && coordinator.quickActionStatuses.allSatisfy(\.installed)
+        let anyQAInstalled = coordinator.quickActionStatuses.contains(where: \.installed)
+        let allQAUpToDate = allQAInstalled && coordinator.quickActionStatuses.allSatisfy(\.upToDate)
+
+        return Form {
+            Section("Finder Quick Actions (~/Library/Services)") {
+                ForEach(QuickActionKind.allCases, id: \.self) { kind in
+                    let status = coordinator.quickActionStatuses.first { $0.action == kind.rawValue }
+                    HStack(spacing: 10) {
+                        Image(systemName: kind.symbolName)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(kind.displayName)
+                                .font(.subheadline.weight(.medium))
+                            Text(kind.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(
+                            status?.installed == true
+                                ? (status?.upToDate == true ? "Installed" : "Update available")
+                                : "Not installed"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(status?.installed == true ? .green : .secondary)
+                    }
+                }
+
+                HStack {
+                    Button("Extensions Settings…") {
+                        coordinator.openFinderExtensionsSettings()
+                    }
+                    Spacer()
+                    if anyQAInstalled {
+                        Button("Remove") {
+                            coordinator.uninstallQuickActions()
+                        }
+                    }
+                    Button(allQAInstalled ? (allQAUpToDate ? "Reinstall" : "Update") : "Install Quick Actions") {
+                        coordinator.installQuickActions()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+
             Section("Built-in CLI (v\(UpsclrInfo.version))") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

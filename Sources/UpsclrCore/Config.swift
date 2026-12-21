@@ -14,6 +14,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case videoEngine = "video-engine"
     case videoCodec = "video-codec"
     case videoFPS = "video-fps"
+    case quickAction = "quick-action"
 
     public var description: String {
         switch self {
@@ -30,6 +31,7 @@ public enum ConfigKey: String, CaseIterable, Sendable {
         case .videoEngine: return "Video upscaling engine (auto, apple, coreml)"
         case .videoCodec: return "Video output codec (hevc, h264, prores)"
         case .videoFPS: return "Video frame generation target (source, 2x, 4x, 60, 120)"
+        case .quickAction: return "Finder Quick Action click behavior (sheet, instant, app)"
         }
     }
 }
@@ -48,6 +50,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
     public var videoEngine: VideoEnginePreference
     public var videoCodec: VideoCodec
     public var videoFPS: FrameRateTarget
+    public var quickActionBehavior: QuickActionBehavior
 
     public static let `default` = UpsclrConfig(
         preset: .auto,
@@ -62,7 +65,8 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         customModelsDir: nil,
         videoEngine: .auto,
         videoCodec: .hevc,
-        videoFPS: .source
+        videoFPS: .source,
+        quickActionBehavior: .sheet
     )
 
     public init(
@@ -78,7 +82,8 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         customModelsDir: String? = nil,
         videoEngine: VideoEnginePreference = .auto,
         videoCodec: VideoCodec = .hevc,
-        videoFPS: FrameRateTarget = .source
+        videoFPS: FrameRateTarget = .source,
+        quickActionBehavior: QuickActionBehavior = .sheet
     ) {
         self.preset = preset
         self.scale = scale
@@ -93,6 +98,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         self.videoEngine = videoEngine
         self.videoCodec = videoCodec
         self.videoFPS = videoFPS
+        self.quickActionBehavior = quickActionBehavior
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -109,6 +115,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         case videoEngine
         case videoCodec
         case videoFPS
+        case quickActionBehavior
     }
 
     public init(from decoder: Decoder) throws {
@@ -127,6 +134,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         self.videoEngine = try c.decodeIfPresent(VideoEnginePreference.self, forKey: .videoEngine) ?? def.videoEngine
         self.videoCodec = try c.decodeIfPresent(VideoCodec.self, forKey: .videoCodec) ?? def.videoCodec
         self.videoFPS = try c.decodeIfPresent(FrameRateTarget.self, forKey: .videoFPS) ?? def.videoFPS
+        self.quickActionBehavior = try c.decodeIfPresent(QuickActionBehavior.self, forKey: .quickActionBehavior) ?? def.quickActionBehavior
     }
 
     public func stringValue(for key: ConfigKey) -> String {
@@ -144,6 +152,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         case .videoEngine: return videoEngine.rawValue
         case .videoCodec: return videoCodec.rawValue
         case .videoFPS: return videoFPS.rawString
+        case .quickAction: return quickActionBehavior.rawValue
         }
     }
 
@@ -252,6 +261,16 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
                 )
             }
             videoFPS = parsed
+
+        case .quickAction:
+            guard let parsed = QuickActionBehavior(rawValue: trimmed.lowercased()) else {
+                throw UpsclrError.invalidConfigValue(
+                    key: key.rawValue,
+                    value: trimmed,
+                    allowed: QuickActionBehavior.allCases.map(\.rawValue).joined(separator: ", ")
+                )
+            }
+            quickActionBehavior = parsed
         }
     }
 
@@ -271,6 +290,7 @@ public struct UpsclrConfig: Codable, Equatable, Sendable {
         case .videoEngine: videoEngine = def.videoEngine
         case .videoCodec: videoCodec = def.videoCodec
         case .videoFPS: videoFPS = def.videoFPS
+        case .quickAction: quickActionBehavior = def.quickActionBehavior
         }
     }
 }

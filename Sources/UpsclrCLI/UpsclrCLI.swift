@@ -9,6 +9,8 @@ extension ConfigKey: ExpressibleByArgument {}
 extension ShellKind: ExpressibleByArgument {}
 extension VideoEnginePreference: ExpressibleByArgument {}
 extension VideoCodec: ExpressibleByArgument {}
+extension QuickActionKind: ExpressibleByArgument {}
+extension QuickActionBehavior: ExpressibleByArgument {}
 
 enum SkillTargetOption: String, ExpressibleByArgument, CaseIterable {
     case agents
@@ -85,6 +87,7 @@ enum DynamicCompletions {
         case .videoEngine: candidates = VideoEnginePreference.allCases.map(\.rawValue)
         case .videoCodec: candidates = VideoCodec.allCases.map(\.rawValue)
         case .videoFPS: candidates = ["source", "2x", "4x", "60", "120"]
+        case .quickAction: candidates = QuickActionBehavior.allCases.map(\.rawValue)
         }
         return candidates.filter { prefix.isEmpty || $0.hasPrefix(prefix) }
     }
@@ -106,6 +109,7 @@ struct UpsclrCLI: AsyncParsableCommand {
             ModelsCommand.self,
             ConfigCommand.self,
             SkillCommand.self,
+            QuickActionsCommand.self,
             CompletionsCommand.self,
             InfoCommand.self,
             InstallCLICommand.self,

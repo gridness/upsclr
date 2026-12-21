@@ -25,6 +25,26 @@ public enum UpsclrInfo {
         .mpeg4Movie, .quickTimeMovie, .appleProtectedMPEG4Video, .movie,
     ]
 
+    public static let supportedImageUTTypeIdentifiers: [String] = [
+        "public.png",
+        "public.jpeg",
+        "org.webmproject.webp",
+        "public.heic",
+        "public.heif",
+        "public.tiff",
+        "com.microsoft.bmp",
+        "com.compuserve.gif",
+    ]
+
+    public static let supportedVideoUTTypeIdentifiers: [String] = [
+        "public.mpeg-4",
+        "com.apple.quicktime-movie",
+        "com.apple.m4v-video",
+    ]
+
+    public static let allSupportedUTTypeIdentifiers: [String] =
+        supportedImageUTTypeIdentifiers + supportedVideoUTTypeIdentifiers
+
     public static let allSupportedInputTypes: [UTType] = supportedInputTypes + supportedVideoInputTypes
 
     public static func isImageURL(_ url: URL) -> Bool {

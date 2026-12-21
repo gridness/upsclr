@@ -10,9 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        QuickActionNotifier.shared.configure()
         NSApp.activate(ignoringOtherApps: true)
 
-        // Pick up any image file paths passed on command line (e.g. `upsclr gui photo.jpg`)
+        // Pick up any image/video file paths passed on command line (e.g. `upsclr gui photo.jpg`)
         let cliPaths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         if !cliPaths.isEmpty {
             let urls = cliPaths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -21,12 +22,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        WindowCoordinator.shared.handleIncomingFiles(urls)
-        NSApp.activate(ignoringOtherApps: true)
+        WindowCoordinator.shared.handleIncomingURLs(urls)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            WindowCoordinator.shared.suppressInitialEmptyWorkspaceWindow = false
+        }
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+}
+
+private struct WorkspaceWindowAccessor: NSViewRepresentable {
+    let windowID: UUID
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window {
+                WindowCoordinator.shared.registerWorkspaceWindow(window, for: windowID)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let window = nsView.window {
+            WindowCoordinator.shared.registerWorkspaceWindow(window, for: windowID)
+        }
     }
 }
 
@@ -37,6 +64,7 @@ private struct WindowRootView: View {
     var body: some View {
         let state = WindowCoordinator.shared.session(for: windowID)
         MainWorkspaceView(state: state)
+            .background(WorkspaceWindowAccessor(windowID: windowID))
             .onAppear {
                 WindowCoordinator.shared.openNewWindowAction = {
                     openWindow(id: "workspace", value: UUID())

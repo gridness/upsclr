@@ -40,6 +40,19 @@
     <true/>
     <key>SUAllowsAutomaticUpdates</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.gridness.upsclr.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>upsclr</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
