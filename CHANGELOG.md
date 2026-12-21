@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/gridness/upsclr/compare/v1.1.0...v1.2.0) (2026-12-21)
+
+
+### Features
+
+* **finder:** add native Finder Quick Actions for upscaling and frame generation ([76e4ac0](https://github.com/gridness/upsclr/commit/76e4ac0fad1b4cd2f14099124f7139ed0e1c15f9))
+
 ## [1.1.0](https://github.com/gridness/upsclr/compare/v1.0.0...v1.1.0) (2026-12-20)
 
 

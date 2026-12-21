@@ -1,4 +1,4 @@
-# Upsclr v1.1.0 <!-- x-release-please-version -->
+# Upsclr v1.2.0 <!-- x-release-please-version -->
 
 Native macOS offline image and video upscaler with optical-flow frame generation for Apple Silicon. Runs Core ML and Apple VideoToolbox directly on the Neural Engine and Metal GPU with zero cloud calls.
 
