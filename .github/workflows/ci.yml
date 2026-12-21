@@ -32,11 +32,11 @@ jobs:
     env:
       BUILD_CONFIG: ${{ github.event_name == 'pull_request' && 'debug' || 'release' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Restore Core ML models cache
         id: models-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: Resources/Models/*.mlmodelc
           key: upsclr-models-macos26-${{ hashFiles('scripts/convert_models.py') }}
@@ -52,14 +52,37 @@ jobs:
         run: echo "hash=$(swift --version | shasum -a 256 | awk '{print $1}' | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       - name: Cache SwiftPM build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
-          path: .build
-          key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm/manifests
+          key: swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ hashFiles('Sources/**', 'Tests/**') }}
           restore-keys: |
-            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
-            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-release-${{ hashFiles('Package.swift', 'Package.resolved') }}-
-            swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-debug-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ env.BUILD_CONFIG }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-release-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+            swiftpm-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-debug-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+
+      - name: Restore unchanged source mtimes
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          meta_path = Path(".build/.source-mtimes.json")
+          if not meta_path.is_file():
+              raise SystemExit(0)
+
+          saved = json.loads(meta_path.read_text(encoding="utf-8"))
+          restored = 0
+          for rel, entry in saved.items():
+              p = Path(rel)
+              if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == entry["sha256"]:
+                  mtime_ns = int(entry["mtime_ns"])
+                  os.utime(p, ns=(mtime_ns, mtime_ns))
+                  restored += 1
+          print(f"Restored mtimes for {restored}/{len(saved)} unchanged files.")
+          PY
 
       - name: Convert and compile Core ML models
         if: steps.models-cache.outputs.cache-hit != 'true'
@@ -105,3 +128,25 @@ jobs:
           "${CLI}" skill install --dir "${SKILL_TMP}" >/dev/null
           diff -u "${SKILL_TMP}/SKILL.md" Resources/Skill/SKILL.md
           "${CLI}" skill uninstall --dir "${SKILL_TMP}" >/dev/null
+
+      - name: Save source mtimes for incremental cache
+        run: |
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+
+          paths = [Path(n) for n in ("Package.swift", "Package.resolved") if Path(n).is_file()]
+          for root in ("Sources", "Tests"):
+              if Path(root).is_dir():
+                  paths.extend(sorted(p for p in Path(root).rglob("*") if p.is_file()))
+          data = {
+              p.as_posix(): {
+                  "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  "mtime_ns": p.stat().st_mtime_ns,
+              }
+              for p in paths
+          }
+          meta = Path(".build/.source-mtimes.json")
+          meta.parent.mkdir(parents=True, exist_ok=True)
+          meta.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+          PY

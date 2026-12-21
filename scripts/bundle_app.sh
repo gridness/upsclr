@@ -23,7 +23,12 @@ plutil -lint Resources/Info.plist >/dev/null
 echo "==> Building ${BUILD_CONFIG} binaries (UpsclrApp + upsclr CLI)..."
 swift build -c "${BUILD_CONFIG}" --disable-index-store
 
-BIN_DIR="$(swift build -c "${BUILD_CONFIG}" --show-bin-path)"
+CANDIDATE_BIN_DIR=".build/arm64-apple-macosx/${BUILD_CONFIG}"
+if [[ -x "${CANDIDATE_BIN_DIR}/UpsclrApp" && -x "${CANDIDATE_BIN_DIR}/upsclr" ]]; then
+    BIN_DIR="${CANDIDATE_BIN_DIR}"
+else
+    BIN_DIR="$(swift build -c "${BUILD_CONFIG}" --show-bin-path)"
+fi
 GUI_BIN="${BIN_DIR}/UpsclrApp"
 CLI_BIN="${BIN_DIR}/upsclr"
 
